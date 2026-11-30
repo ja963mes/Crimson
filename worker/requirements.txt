@@ -1,0 +1,19 @@
+# Workers (VM1-3): recv.py, utils/screenshot.py and utils/keyword_utils.py.
+#   /usr/bin/python3 -m pip install --user -r worker/requirements.txt
+# pytz comes from Ubuntu's python3-tz package; tesseract-ocr and Chromium come from apt.
+# Do not also install the package named "whois": it ships the same whois module as python-whois,
+# and recv.py calls python-whois's whois.whois().
+# Versions are the ones installed on all three live workers, Nov 29 2026.
+pika==1.4.1
+curl_cffi==0.16.3
+beautifulsoup4==4.15.0
+html2text==2025.4.15
+pytesseract==0.3.13
+pillow==12.2.0
+python-whois==0.9.6
+iocsearcher==2.8.3
+openai==2.45.0
+cachetools==7.1.4
+selenium==4.52.0
+tldextract==5.3.1
+wordninja==2.0.0

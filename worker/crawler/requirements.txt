@@ -1,4 +1,8 @@
-seleniumbase
-pyautogui
-bs4
-requests
+# Workers (VM1-3): the authenticated crawler and its post-processing scripts, on top of
+# worker/requirements.txt. Xvfb comes from Ubuntu's xvfb package.
+#   /usr/bin/python3 -m pip install --user -r worker/crawler/requirements.txt
+# Versions are the ones installed on all three live workers, Nov 29 2026.
+seleniumbase==4.58.0
+pyautogui==0.9.54
+beautifulsoup4==4.15.0
+requests==2.34.2
