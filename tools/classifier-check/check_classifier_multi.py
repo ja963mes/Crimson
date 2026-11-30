@@ -14,7 +14,10 @@ Changes from check_classifier.py:
 Usage: python check_classifier_multi.py <csv> <pages_dir> [--run LO-HI=DIR ...] [--vc COLUMN] [--show] [--out rows.csv]
 """
 import argparse, collections, csv, json, os, re, sys
-sys.path.insert(0, r"D:\Coding\crimson\crawler-test\authentication_crawling")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, next(d for d in (os.path.join(HERE, '..', '..', 'worker', 'crawler'),  # this repository
+                                    os.path.join(HERE, '..', 'authentication_crawling'))  # crawler-test/ copy
+                        if os.path.isdir(d)))
 import hyip_classifier as hc
 
 ap = argparse.ArgumentParser()

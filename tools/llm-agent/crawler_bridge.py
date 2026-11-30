@@ -17,7 +17,9 @@ import sys
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CRAWLER_DIR = os.path.normpath(os.path.join(HERE, '..', 'authentication_crawling'))
+CRAWLER_DIR = os.path.normpath(next(d for d in (os.path.join(HERE, '..', '..', 'worker', 'crawler'),  # this repository
+                                                os.path.join(HERE, '..', 'authentication_crawling'))  # crawler-test/ copy
+                                    if os.path.isdir(d)))
 
 if 'seleniumbase' not in sys.modules:
     _stub = types.ModuleType('seleniumbase')

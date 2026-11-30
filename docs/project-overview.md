@@ -1,0 +1,789 @@
+# Project Overview
+
+_The Crimson setup and operations guide. It is also kept as a Word document with the live addresses filled in; this copy uses the same placeholders as the code._
+
+Crimson was first built for a research paper written by Muhammad Muzammil, with the sole purpose of “continuously detecting cryptocurrency investment scam websites as they are created in the wild”. Since then, Crimson’s purpose has not changed very much, but its implementation and reporting structure has evolved beyond the intentions of the original research paper. Now Crimson’s modified purpose is to identify a type of cryptocurrency investment scam known as a high-yield investment program (HYIP), with the added goal of reporting these sites to Scam Busters, which is an initiative started by the nonprofit “Intelligence for Good” to reduce the impact of crypto investment scams. This is Crimson’s main purpose, and Scam Busters is the audience it serves.
+
+The original research paper utilized Crimson to study and analyze cryptocurrency investment scams, but much of Crimson’s original workflow involved a mix of automated and manual tasks. The question proposed in this experiment and project was to see if it would be possible to fully automate the entire pipeline such that it was able to identify, explore, analyze, and report any HYIP that it encounters. In answer to this question, Crimson has fully achieved automation and successfully runs its pipeline with little oversight.
+
+Though the pipeline has been modified to answer the project’s question, the inputs that enter the pipeline remain the same. Certificate Transparency (CT) logs are the main data source that Crimson analyzes. They are public, append-only cryptographic ledgers that record TLS/SSL certificates issued by Certificate Authorities. When a certificate is logged, its host names become visible to Crimson through the CertStream server it listens to. This lets Crimson report HYIPs, potentially even before they appear in any search engine. Once a CT log entry enters Crimson’s pipeline, a series of steps and operations take place to evaluate the domain and site to see if it is a candidate for reporting. This document is being created with the intention of explaining the entire pipeline in detail such that any individual may read through this document and understand, troubleshoot, operate, and initialize the Crimson pipeline.
+
+## Architecture
+
+### Deployment map and prerequisites
+
+Live verification on November 28, 2026 Eastern time covered all four VMs over SSH. All run Ubuntu 22.04.5 LTS with Python 3.10.12.
+
+The broker James-RabbitMQ (&lt;BROKER_IP&gt;) runs RabbitMQ, crimson-listener, and crimson-filter@1 and @2.
+
+Worker VM 1 (&lt;VM1_IP&gt;) runs @1 and @1-2. VM 2 (&lt;VM2_IP&gt;) runs @2 and @2-2. VM 3 (&lt;VM3_IP&gt;) runs @3 and @3-2.
+
+Each worker VM runs Ollama, a Chromium cleanup timer, and one crawler timer.
+
+Use the ubuntu account and /home/ubuntu/crimson on each VM. Allow worker access to the broker on TCP 22 and 5672 within the deployment network. Allow the broker to reach the external CertStream feed on TCP 8080. If the broker gets a new address, set BROKER_IP in each worker’s settings file and re-run the worker install script, which writes it into recv.py as QUEUE_IP. All deployed Python units use /usr/bin/python3 with dependencies available to ubuntu.
+
+### What you need before you start
+
+Everything Crimson runs is in the GitHub repository ja963mes/Crimson. A rebuild also needs these outside services and accounts, which no repository can hold:
+
+• Four Ubuntu 22.04 VMs with systemd, SSH, and an ubuntu account with sudo. The live broker has 2 vCPUs, 5.9 GB of RAM and a 31 GB disk. Each live worker has 8 vCPUs, 19 GB of RAM and a 58 GB disk, and its virtual CPU must expose avx, avx2, fma and f16c (Phase 4, Step 0).
+
+• The external CertStream feed. The live feed is ws://&lt;CERTSTREAM_IP&gt;:8080/. It is not part of Crimson, and the broker only needs network access to it.
+
+• An OpenAI API key with access to gpt-4o-mini, the fallback classifier.
+
+• A Mailinator Verified Pro account, for the crawler’s sign-up confirmation e-mails (Phase 6, Step 3).
+
+• The Scam Busters reporting form ID and the reporter and team names that reports are filed under.
+
+• Network access: workers to the broker on TCP 5672 and 22, the broker to the CertStream feed, and workers to the internet for websites (HTTP and HTTPS), WHOIS (TCP 43), ip-api.com, OpenAI, Mailinator, Google Forms, the Ollama installer and model registry, PyPI, and Ubuntu’s package mirrors.
+
+Keep a private copy of every VM’s settings file in a password manager or other encrypted storage. The repository is public, so it holds placeholders instead of addresses, passwords, and keys.
+
+### The repository
+
+The repository keeps the broker’s files under broker/ and the workers’ files under worker/. The VMs run them from /home/ubuntu/crimson/src, the layout the systemd units expect, so the install scripts copy them there from a clone at /home/ubuntu/crimson-repo.
+
+• broker/: listen.py, send.py, utils/keyword_utils.py with its word model merged_crypto_words.txt.gz, the RabbitMQ settings and queue policies in broker/rabbitmq/, the listener health check, and the systemd units in broker/systemd/. cron.py supervised the old self-hosted CertStream server and is not used now.
+
+• worker/: recv.py, utils/screenshot.py and utils/keyword_utils.py, the crawler in worker/crawler/ (deployed as src/authentication_crawling), and the systemd units, timer drop-ins, tmpfiles rule, and Ollama drop-in in worker/systemd/.
+
+• deploy/: install-broker.sh and install-worker.sh, the settings template crimson.env.example, and envfile.py, which reads the settings file and fills in the placeholders.
+
+• broker/requirements.txt, worker/requirements.txt and worker/crawler/requirements.txt pin the Python packages to the versions on the live VMs, checked on November 29, 2026.
+
+• tools/: research and test tools that do not run on the VMs: the regression runner, the classifier checks, the HYIP feature research, and the LLM browser agent.
+
+Each VM’s settings live in /home/ubuntu/.crimson_env.systemd. Copy deploy/crimson.env.example there and fill in the values for that VM’s role. systemd loads the file into every Crimson service, and the install scripts use the same values to fill in the repository’s placeholders: the broker address in recv.py, the CertStream address in the listener, the Mailinator settings and sign-up passwords in crawler_script.py, and the Scam Busters form details in submit_scambusters.py.
+
+The live VMs were not built from this repository. The broker runs copied files with no Git checkout, and the workers are clones of the original pragseclab/Crimson repository at commit b040e2d with the changes made in place. The repository was rebuilt from them, so it matches what they run. Do not copy environment files, SSH keys, inbox credentials, or research results from the live VMs.
+
+### Rebuild from scratch
+
+These steps rebuild Crimson on new VMs. Each install script does the setup work of its phases. The phase sections below explain each step, give the same commands to run by hand, and say how to check and troubleshoot it. The install scripts have not yet been run end to end on fresh VMs, so verify each phase as you go.
+
+1. Provision the four VMs and the network access listed above. Check the workers’ CPU flags first (Phase 4, Step 0).
+
+2. On the broker, as ubuntu, clone the repository, create the settings file, and run the broker install script. It sets up Phases 1 and 2 and starts the listener and both filters.
+
+```bash
+git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
+cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
+chmod 600 /home/ubuntu/.crimson_env.systemd
+nano /home/ubuntu/.crimson_env.systemd
+bash /home/ubuntu/crimson-repo/deploy/install-broker.sh
+```
+
+3. On each worker, as ubuntu, clone the repository, create the settings file with the same RabbitMQ account and the broker’s address, and run the worker install script. Give every worker instance its own name, and give each VM its own crawler slot. The live layout is shown below. The script sets up Phases 3 to 6, starts the workers, and installs the crawler timer without enabling it.
+
+```bash
+git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
+cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
+chmod 600 /home/ubuntu/.crimson_env.systemd
+nano /home/ubuntu/.crimson_env.systemd
+# VM 1. VM 2 uses --instances "2 2-2" --crawler-time 08:00, VM 3 "3 3-2" and 11:00.
+bash /home/ubuntu/crimson-repo/deploy/install-worker.sh \
+  --instances "1 1-2" --crawler-time 03:00
+```
+
+4. Each worker install prints its SSH public key. Add every key to /home/ubuntu/.ssh/authorized_keys on the broker, then connect once from each worker and check the broker’s host key (Phase 5, Step 3). Until a worker’s key is added, its confirmed results stay on the worker; the next confirmation after that copies the whole results and evidence folders.
+
+5. Check Phases 3 to 5 with the steps below. To skip the 12-hour incubation for a first test, use test_pipeline.py on the broker (Phase 3, Step 5).
+
+6. Commission the crawler with an authorized test site (Phase 6), then enable each VM’s crawler timer.
+
+7. Record the repository commit each VM was installed from. Both install scripts print it when they finish. Re-running a script updates the deployed copies and restarts the services that use them. It leaves queues, results, logs, and the crawler’s progress files alone.
+
+Rebuilt VMs start with no history. Results, logs, screenshots, and the crawler’s records are not in the repository. If you have a backup of the broker’s collected_results or of a worker’s scambusters_submitted.csv, restore them before the crawler’s first pass so sites that were already reported are not sent again.
+
+### Phase 1 Certificate Ingestion
+
+Let’s start from the beginning of the pipeline. Certificate ingestion is Crimson’s first contact with new domains. Originally, Crimson hosted its own CertStream server on one of its virtual machines (VMs), but the team switched to an external CertStream server to ease the resource constraints on Crimson’s VMs. To begin certificate ingestion, follow these instructions.
+
+deploy/install-broker.sh does Steps 1 to 3 of this phase and all of Phase 2 in one run. The steps below are the same work by hand. Use them to understand, check, or repair a broker.
+
+#### Step 1 Prepare the broker VM
+
+Use an Ubuntu VM with systemd, SSH access, and an ubuntu account. As ubuntu, install the system packages, clone the repository, and record the commit you deployed.
+
+```bash
+sudo apt update
+sudo apt install -y rabbitmq-server python3 python3-pip python3-tz rsync git
+git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
+git -C /home/ubuntu/crimson-repo rev-parse --short HEAD
+```
+
+Create the settings file from the repository’s template and fill in the broker’s values: RABBITMQ_USER, RABBITMQ_PASS, and CERTSTREAM_URL. The live feed is ws://&lt;CERTSTREAM_IP&gt;:8080/. The endpoint must emit full CertStream certificate updates containing data.leaf_cert.all_domains.
+
+```bash
+cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
+chmod 600 /home/ubuntu/.crimson_env.systemd
+nano /home/ubuntu/.crimson_env.systemd
+```
+
+Copy the broker files into the layout the units expect, fill in the CertStream address, and install the pinned Python packages as ubuntu so the units can import them with /usr/bin/python3. The word model merged_crypto_words.txt.gz is in the repository next to keyword_utils.py.
+
+```bash
+cd /home/ubuntu/crimson-repo
+mkdir -p /home/ubuntu/crimson/src/utils /home/ubuntu/crimson/collected_results
+install -m 0644 broker/listen.py broker/send.py broker/test_pipeline.py broker/cron.py \
+  /home/ubuntu/crimson/src/
+install -m 0644 broker/utils/keyword_utils.py broker/utils/merged_crypto_words.txt.gz \
+  /home/ubuntu/crimson/src/utils/
+python3 deploy/envfile.py fill /home/ubuntu/.crimson_env.systemd \
+  /home/ubuntu/crimson/src/listen.py 'ws://<CERTSTREAM_IP>:8080/=CERTSTREAM_URL'
+/usr/bin/python3 -m pip install --user -r broker/requirements.txt
+/usr/bin/python3 -c "import pika, websocket"
+```
+
+Apply the live broker’s RabbitMQ settings. broker/rabbitmq/rabbitmq.conf accepts AMQP connections on all interfaces so the workers can reach port 5672, raises the free-disk limit to 3 GB, and lets RabbitMQ use 60% of memory before it blocks publishers. The crimson-start-timeout.conf drop-in gives the rabbitmq-server service up to four hours to start, which matters when RabbitMQ has to recover large queues.
+
+```bash
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 broker/rabbitmq/rabbitmq.conf /etc/rabbitmq/rabbitmq.conf
+sudo install -D -m 0644 \
+  broker/systemd/rabbitmq-server.service.d/crimson-start-timeout.conf \
+  /etc/systemd/system/rabbitmq-server.service.d/crimson-start-timeout.conf
+sudo systemctl daemon-reload
+sudo systemctl enable rabbitmq-server
+sudo systemctl restart rabbitmq-server
+sudo rabbitmq-diagnostics -q environment | \
+  grep -E 'disk_free_limit|vm_memory_high_watermark,'
+```
+
+The stock listener uses Pika’s default RabbitMQ login over loopback and declares the durable urls queue itself. On a standard fresh RabbitMQ installation, that is the local guest account, which RabbitMQ accepts only from the same machine. Keep it. If your VM image disables that account, configure explicit listener credentials in listen.py before starting the service.
+
+#### Step 2 Install the listener and its health check
+
+Run these commands on the broker. The second command fills in the repository’s &lt;CERTSTREAM_IP&gt; placeholder in the installed unit. The settings file also sets CERTSTREAM_URL, and systemd gives the settings file priority over the unit’s own value.
+
+```bash
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 broker/systemd/crimson-listener.service \
+  broker/systemd/crimson-listener-health.service \
+  broker/systemd/crimson-listener-health.timer /etc/systemd/system/
+sudo python3 deploy/envfile.py fill /home/ubuntu/.crimson_env.systemd \
+  /etc/systemd/system/crimson-listener.service 'ws://<CERTSTREAM_IP>:8080/=CERTSTREAM_URL'
+sudo install -m 0755 broker/crimson-listener-health.sh \
+  /usr/local/bin/crimson-listener-health.sh
+grep CERTSTREAM_URL /etc/systemd/system/crimson-listener.service
+```
+
+The broker needs outbound access to the feed’s address and port. The health check runs every minute and restarts the listener when it is running but cannot publish to RabbitMQ. The self-hosted CertStream server and its cron.py supervisor are outside this bring-up. If you set an override with sudo systemctl edit crimson-listener.service, restart the service to load it.
+
+#### Step 3 Start it and prove that it works
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now crimson-listener.service crimson-listener-health.timer
+systemctl status crimson-listener.service crimson-listener-health.timer --no-pager
+cd /home/ubuntu/crimson/src
+tail -n 30 sender-logs/websocket_listener.log
+sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
+```
+
+Look for RabbitMQ Connection established followed by WebSocket connection opened in sender-logs/websocket_listener.log. Then check urls twice, a few seconds apart. With the external feed active and Phase 2 still stopped, the ready count should rise and the consumer count should be zero. That proves the listener is delivering frames to RabbitMQ. A live feed can fill the queue quickly without consumers, so stop the listener after this smoke test if you’re pausing between phases. sudo systemctl stop crimson-listener.service stops the current process and leaves the service enabled at boot. The install script starts the filters before the listener, so it skips this pause.
+
+#### Step 4 Know where to look when it stalls
+
+Service fails to start. Run sudo journalctl -u crimson-listener.service -n 50 --no-pager. Check the settings file, the effective interpreter in systemctl cat crimson-listener.service, and whether ubuntu can write under the service working directory.
+
+RabbitMQ connection errors. The listener connects to RabbitMQ before opening the WebSocket. Check systemctl status rabbitmq-server and the local login.
+
+Disk alarm. From November 27, 2026, the broker’s root filesystem was 95–97% full, leaving less free space than the 3 GB limit in rabbitmq.conf. RabbitMQ raised its disk alarm and blocked every publisher. The listener and its watchdog stayed active, but the hourly frame count fell to zero and urls stopped moving. The alarm was gone on November 29 after space was freed (68% used). Check queue movement and RabbitMQ alarms alongside systemd status. On the live broker, the largest directories were collected_results/data and src/logs.
+
+```bash
+df -h / /var/lib/rabbitmq
+sudo rabbitmq-diagnostics -q alarms
+sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
+```
+
+### Phase 2 Domain Filtering and Incubation
+
+Phase 2 runs on the same Ubuntu broker VM as Phase 1. It takes raw CertStream messages from the RabbitMQ queue urls, extracts and filters their hostnames, and publishes qualifying candidates to incubation_queue. RabbitMQ holds each candidate for 12 hours, then routes it to cryptoscams, where Phase 3 picks it up. deploy/install-broker.sh does Steps 1 to 3 of this phase.
+
+#### Step 1 Check the filter dependencies
+
+The filter uses pika, pytz, wordninja, tldextract, and beautifulsoup4, which broker/requirements.txt installed in Phase 1, and the word model at src/utils/merged_crypto_words.txt.gz.
+
+```bash
+cd /home/ubuntu/crimson/src
+test -s utils/merged_crypto_words.txt.gz
+/usr/bin/python3 - <<'PY'
+import pika, pytz, utils.keyword_utils as k
+print(k.match_domain_name_with_keywords('globalcrypto.com'),
+      k.match_domain_name_with_keywords('x.sadbirds.aws.dev'))
+PY
+```
+
+The last command should print True False. It checks that the filter can load its dependencies and word model, match a crypto-related hostname, and exclude a whitelisted example.
+
+#### Step 2 Create the RabbitMQ account and queue policies
+
+Phase 1 connects to RabbitMQ locally using Pika’s default login. Phase 2 and the workers log in with RABBITMQ_USER and RABBITMQ_PASS from the settings file. Create that account on the broker and grant it permissions on the / virtual host. RabbitMQ 3.9.27, the live version, takes the password as a command argument, so these commands read it from the settings file instead of the command line. The live broker’s account is named crimson.
+
+```bash
+cd /home/ubuntu/crimson-repo
+RMQ_USER=$(python3 deploy/envfile.py get /home/ubuntu/.crimson_env.systemd RABBITMQ_USER)
+RMQ_PASS=$(python3 deploy/envfile.py get /home/ubuntu/.crimson_env.systemd RABBITMQ_PASS)
+sudo rabbitmqctl add_user "$RMQ_USER" "$RMQ_PASS"
+sudo rabbitmqctl set_permissions -p / "$RMQ_USER" '.*' '.*' '.*'
+unset RMQ_PASS
+```
+
+Add the live broker’s queue policies with broker/rabbitmq/set-policies.sh. urls is capped at 1 GiB and cryptoscams at 1,000,000 messages, and a full queue drops its oldest messages. All three queues are lazy, so RabbitMQ keeps their messages on disk instead of in memory. Policies can be set before the queues exist and apply when the queues are created.
+
+```bash
+sudo bash /home/ubuntu/crimson-repo/broker/rabbitmq/set-policies.sh
+```
+
+#### Step 3 Install and start both filter instances
+
+The current deployment runs two copies of send.py, crimson-filter@1 and crimson-filter@2. RabbitMQ distributes messages from urls between them. Install the systemd template, which uses /usr/bin/python3, and start both instances.
+
+```bash
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 broker/systemd/crimson-filter@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crimson-filter@1.service crimson-filter@2.service
+systemctl status crimson-filter@1.service crimson-filter@2.service --no-pager
+sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
+```
+
+Look for two consumers on urls and for the incubation_queue and cryptoscams queues to exist. If you stopped the listener after the Phase 1 smoke test, start it again once the filters are ready.
+
+```bash
+sudo systemctl start crimson-listener.service
+```
+
+Let send.py create incubation_queue. It declares the 12-hour message TTL and the routing rule that moves expired messages to cryptoscams. A queue created with different arguments can cause the filters to fail at startup. incubation_queue normally shows zero consumers because RabbitMQ handles the transfer.
+
+#### Step 4 Trace a candidate through the filter
+
+1. send.py reads a JSON frame from urls. It skips heartbeat frames and processes certificate updates.
+
+2. It extracts data.leaf_cert.all_domains, lowercases each hostname, and strips a leading wildcard prefix.
+
+3. It checks the hostname against the crypto keyword rules and whitelist.
+
+4. It suppresses recently seen matches using a 50,000-entry cache per filter instance. A hostname can still pass through both instances because the caches are independent.
+
+5. It publishes the qualifying hostname to incubation_queue. After 12 hours, RabbitMQ routes the hostname to cryptoscams.
+
+The handoff changes the message format. urls carries a full CertStream event. incubation_queue and cryptoscams carry individual hostnames.
+
+#### Step 5 Verify the handoff and troubleshoot
+
+```bash
+cd /home/ubuntu/crimson/src
+tail -n 30 sender-logs/send.log
+ls -lt logs
+sudo journalctl -u crimson-filter@1.service -u crimson-filter@2.service \
+  -n 50 --no-pager
+sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
+```
+
+Under logs/&lt;YYMMDD&gt;/, passed_url_filter.txt records hostname matches, deduped.txt records matches suppressed by the cache, and sent.txt records publish calls that returned successfully. Compare sent.txt with the RabbitMQ queue counts to confirm the handoff.
+
+• urls has fewer than two consumers. Check the filter journal for missing credentials, RabbitMQ authentication errors, import failures, or queue declaration errors.
+
+• urls keeps growing with both filters active. Compare queue snapshots and check whether sent.txt is advancing. A running service and an attached consumer can still be stalled. During the November 27–29 disk alarm, urls held at about 10,000 ready and 200 unacknowledged with two consumers attached, because both filters were blocked while publishing. Check sudo rabbitmq-diagnostics -q alarms first.
+
+• urls is draining but incubation stays empty. Check whether passed_url_filter.txt and deduped.txt are advancing. Heartbeats, keyword misses, and duplicates can all be consumed without producing a candidate.
+
+• cryptoscams stays empty during the first 12 hours. That is expected on a clean start. Phase 2’s immediate acceptance check is that qualifying hostnames reach incubation_queue. Once the first candidates age out, verify that they appear in cryptoscams.
+
+Phase 2 is ready for handoff when the two filters are consuming urls, qualifying hostnames are entering incubation_queue, and RabbitMQ releases them to cryptoscams after the configured delay.
+
+### Phase 3 Page Collection and Content Screening
+
+Phase 3 runs on the Ubuntu worker VMs. It takes one hostname at a time from the broker’s cryptoscams queue and fetches the site over HTTPS. It screens cleaned HTML before capturing a screenshot. Pages that pass both screening steps go to the classifier.
+
+In the current Crimson deployment, recv.py runs both screening and classification in the same systemd service. There is no separate Phase 3 service or queue between them. deploy/install-worker.sh sets up Phases 3 to 6 on a worker in one run. The steps below are the same work by hand.
+
+#### Step 1 Prepare a worker VM
+
+Start with one Ubuntu VM with systemd, SSH access, and an ubuntu account. Run these commands on the worker VM as ubuntu. Install the system packages, clone the repository, and record the commit you deployed.
+
+```bash
+sudo apt update
+sudo apt install -y git python3 python3-pip python3-tz curl rsync openssh-client \
+  tesseract-ocr tesseract-ocr-eng xvfb
+git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
+git -C /home/ubuntu/crimson-repo rev-parse --short HEAD
+```
+
+Create the settings file from the template and fill in the Every VM and Workers values. RABBITMQ_USER and RABBITMQ_PASS must match the broker. BROKER_IP is the broker’s address; the live broker is &lt;BROKER_IP&gt;. The other values are for Phases 4 and 6.
+
+```bash
+cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
+chmod 600 /home/ubuntu/.crimson_env.systemd
+nano /home/ubuntu/.crimson_env.systemd
+```
+
+Copy the worker files into the layout the units expect. The repository’s worker/crawler folder becomes src/authentication_crawling, which Phase 6 uses. Then fill in the placeholders from the settings file. envfile.py prints a warning for every value that is still empty and leaves that placeholder in place.
+
+```bash
+cd /home/ubuntu/crimson-repo
+SRC=/home/ubuntu/crimson/src
+ENV=/home/ubuntu/.crimson_env.systemd
+mkdir -p $SRC/utils $SRC/authentication_crawling
+install -m 0644 worker/recv.py worker/validate.py $SRC/
+install -m 0644 worker/utils/keyword_utils.py worker/utils/screenshot.py \
+  worker/utils/merged_crypto_words.txt.gz worker/utils/improved_crypto_words.txt \
+  $SRC/utils/
+cp -r worker/crawler/. $SRC/authentication_crawling/
+python3 deploy/envfile.py fill $ENV $SRC/recv.py '<BROKER_IP>=BROKER_IP'
+python3 deploy/envfile.py fill $ENV $SRC/authentication_crawling/crawler_script.py \
+  '<MAILINATOR_DOMAIN>=MAILINATOR_DOMAIN' '<MAILINATOR_API_KEY>=MAILINATOR_API_KEY' \
+  '<CRAWLER_PASSWORD>=CRAWLER_PASSWORD' '<CRAWLER_PASSWORD_ALT>=CRAWLER_PASSWORD_ALT' \
+  '<CRAWLER_SECOND_SECRET>=CRAWLER_SECOND_SECRET'
+python3 deploy/envfile.py fill $ENV $SRC/authentication_crawling/submit_scambusters.py \
+  '<SCAMBUSTERS_FORM_ID>=SCAMBUSTERS_FORM_ID' '<REPORTER_NAME>=SCAMBUSTERS_REPORTER' \
+  '<TEAM_NAME>=SCAMBUSTERS_TEAM'
+grep -n '^QUEUE_IP' $SRC/recv.py
+```
+
+Install the Python packages the live workers run, for both the worker and the crawler.
+
+```bash
+cd /home/ubuntu/crimson-repo
+/usr/bin/python3 -m pip install --user -r worker/requirements.txt \
+  -r worker/crawler/requirements.txt
+/usr/bin/python3 -m pip check
+```
+
+worker/requirements.txt covers Pika for RabbitMQ, curl_cffi for HTTP fetching, Beautiful Soup and html2text for HTML parsing, Selenium, Pillow, and pytesseract for screenshot OCR, python-whois and iocsearcher for enrichment, openai for the fallback classifier, and wordninja and tldextract for utils/keyword_utils.py, which recv.py imports. pytz comes from the python3-tz system package, and the Tesseract system package supplies the executable that pytesseract calls. Do not install the package named whois. It provides the same whois module as python-whois, and recv.py calls python-whois’s whois.whois(). VMs 2 and 3 have both installed, and python-whois is currently the copy in place. On the live workers, pip check reports that pygobject requires pycairo. That comes from Ubuntu’s own Python packages and does not affect Crimson.
+
+#### Step 2 Install and test Chromium and OCR
+
+The current screenshot helper expects /usr/bin/chromium-browser and /usr/bin/chromedriver. On Ubuntu 22.04 these packages are wrappers that install the Chromium snap. Install them and check both paths.
+
+```bash
+sudo apt install -y chromium-browser chromium-chromedriver
+/usr/bin/chromium-browser --version
+/usr/bin/chromedriver --version
+tesseract --list-langs
+```
+
+Check that Chromium and ChromeDriver report compatible versions and that Tesseract lists eng. If the packages on your Ubuntu image install the executables elsewhere, update the two paths in src/utils/screenshot.py to match. Then test the browser and driver together as ubuntu.
+
+```bash
+cd /home/ubuntu/crimson/src
+/usr/bin/python3 - <<'PY'
+from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
+from utils.screenshot import SeleniumScreenshot
+options = SeleniumScreenshot().options
+with webdriver.Chrome(
+    service=Service("/usr/bin/chromedriver"), options=options
+) as browser:
+    browser.get("data:text/html,<title>Crimson browser check</title>")
+    assert browser.title == "Crimson browser check"
+    print("Browser and driver work together.")
+PY
+```
+
+Snap Chromium leaves temporary files behind after each screenshot. Install the repository’s cleanup rule and timer, which remove them every 15 minutes.
+
+```bash
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 worker/systemd/tmpfiles.d/crimson-chromium.conf /etc/tmpfiles.d/
+sudo install -m 0644 worker/systemd/crimson-chromium-tmp-clean.service \
+  worker/systemd/crimson-chromium-tmp-clean.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crimson-chromium-tmp-clean.timer
+```
+
+#### Step 3 Connect the worker to the broker
+
+Step 1 wrote BROKER_IP into recv.py as QUEUE_IP. The worker uses that address for RabbitMQ and as its result-sync destination. The VM needs network access to the broker on TCP 5672 for RabbitMQ and TCP 22 for SSH, plus outbound access to fetch candidate websites.
+
+On the broker, confirm RabbitMQ is listening on 0.0.0.0:5672, as set in rabbitmq.conf in Phase 1. Allow the worker VMs through the applicable firewall.
+
+```bash
+sudo rabbitmq-diagnostics listeners
+sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
+```
+
+Before installing Ollama or starting the worker, perform the CPU feature check in Phase 4, Step 0. Before attaching to a live queue, complete Phase 4, Step 1 and Phase 5, Steps 1 to 3, so the worker can classify pages and the broker can receive results.
+
+Set up SSH result sync before connecting the worker to a live queue. The worker uses /home/ubuntu/.ssh/id_ed25519 and connects to the broker as ubuntu. Phase 5, Step 3 creates the key and authorizes it on the broker. Test that SSH works without prompting, since systemd cannot answer an interactive prompt.
+
+```bash
+# On the worker, after authorizing its public key on the broker
+ssh -i /home/ubuntu/.ssh/id_ed25519 -o BatchMode=yes ubuntu@<BROKER_IP> \
+  'test -w /home/ubuntu/crimson/collected_results && command -v rsync'
+```
+
+#### Step 4 Install and start the worker
+
+On the worker, install the systemd template. Its ExecStart uses /usr/bin/python3 and passes %i as SYSNO. Systemd substitutes the instance name, which Crimson uses in its log and output paths.
+
+```bash
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 worker/systemd/crimson-worker@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crimson-worker@1.service
+systemctl status crimson-worker@1.service --no-pager
+sudo journalctl -u crimson-worker@1.service -n 50 --no-pager
+```
+
+Start with one instance for commissioning. After it passes, use the live instance pairs @1 and @1-2 on VM 1, @2 and @2-2 on VM 2, and @3 and @3-2 on VM 3. Each instance takes one unacknowledged hostname at a time. Use a unique SYSNO for every instance on every VM to keep its results in a separate directory.
+
+#### Step 5 Verify collection and screening
+
+On the broker, check that cryptoscams shows a consumer. On a fresh rollout, it can stay empty until the first Phase 2 candidates finish their 12-hour incubation. For an intentional early test on a fresh deployment, src/test_pipeline.py on the broker can move up to three available candidates from incubation_queue directly to cryptoscams. It removes those messages from incubation, so use it only when you intend to bypass the delay for those candidates. Run it on the broker with the RabbitMQ credentials loaded:
+
+```bash
+cd /home/ubuntu/crimson/src
+set -a; . /home/ubuntu/.crimson_env.systemd; set +a
+/usr/bin/python3 test_pipeline.py
+```
+
+On the worker, look under /home/ubuntu/crimson/src/logs/&lt;SYSNO&gt;/&lt;YYMMDD&gt;/. For worker @1, find the most recent log files with:
+
+```bash
+cd /home/ubuntu/crimson/src
+find logs/1 -type f -name 'worker.txt' -print
+```
+
+Look for a Received entry followed by a Done entry for the same hostname. The deployed worker requires at least 300 bytes of cleaned HTML text and applies the HTML content filter before taking a screenshot. It then requires at least 300 bytes of cleaned OCR text and screens the combined HTML and OCR text. The model receives the cleaned OCR text. A hostname can finish successfully with a screened-out result. Look for short_html_text.txt, short_ocr_text.txt, and content_excluded_html.txt when diagnosing these decisions.
+
+#### Troubleshoot the worker
+
+• No consumer on cryptoscams. Check the worker journal and exit.txt for connection or startup errors. Verify QUEUE_IP, the broker listener and firewall, and the credentials in .crimson_env.systemd.
+
+• A consumer is attached but nothing is received. Check the queue’s ready count and confirm that Phase 2 has released candidates from incubation.
+
+• HTML fetches work but OCR fails. Repeat the Chromium smoke test as ubuntu, verify the expected executable paths, and check tesseract --list-langs.
+
+• A hostname logs Received but takes a long time. Check errors.txt and needs_retry.txt in the same dated log directory. The worker has a 300-second processing timeout. A timeout can be logged for follow-up and then acknowledged, so the same message may not return to the queue automatically.
+
+Phase 3 is ready when the worker consumes a hostname from cryptoscams, records a completed screening outcome, and can run the screenshot and OCR path when the page needs it. A confirmed scam result is unnecessary for verifying this phase.
+
+### Phase 4 HYIP Classification
+
+Phase 4 takes the cleaned page text that passes Phase 3 screening and decides whether the site appears to be a high-yield investment program (HYIP) scam. It runs inside the same recv.py worker on each Ubuntu worker VM. There is no separate classifier service or RabbitMQ queue to create. The worker calls local Ollama first and uses OpenAI as a fallback for uncertain results. deploy/install-worker.sh checks the CPU flags and does Step 1; Step 2’s settings come from the settings file.
+
+#### Step 0 Verify CPU features on the worker VM
+
+On Crimson’s GPU-less workers, Ollama runs inference on the CPU. During troubleshooting, CPU and memory usage looked normal, but inference was still slow. The workers used the KVM kvm64 CPU model, which exposes a limited set of CPU features to the guest. In our case, the guest lacked newer vector instructions, so Ollama used a slower CPU compute path. Missing vector instructions can explain slow inference even when the VM has enough RAM and vCPUs.
+
+On each worker, run:
+
+```bash
+lscpu | grep -E '^Model name:'
+grep -m1 '^flags' /proc/cpuinfo |
+  grep -oE '\b(avx|avx2|fma|f16c|sse4_1|sse4_2)\b'
+```
+
+For this deployment, check that the Ubuntu guest exposes avx, avx2, fma, and f16c before commissioning a CPU-only worker. The command also reports SSE4 flags for diagnosis. This is Crimson’s performance check for the worker setup. Ollama can run with fewer features by using a slower path.
+
+Live verification. All three workers exposed avx, avx2, fma, f16c, sse4_1, and sse4_2 during the SSH audit. The guest’s QEMU CPU label did not identify the hypervisor profile. The exact profile and the before-and-after speed comparison remain unverified.
+
+If a worker uses kvm64 and the flags are missing, have the VM administrator change the virtual CPU model in the hypervisor, then fully shut down and start the VM. Haswell-noTSX-IBRS and Cascadelake-Server are candidate profiles if supported by the physical host and any hosts the VM can migrate to. Host passthrough is another option when migration compatibility permits it. The exact replacement profile and its performance gain were not independently verified.
+
+After the change, rerun the flag check inside Ubuntu. Then rerun the same Ollama request with the same model and prompt, comparing warmed-up runs so model loading does not skew the result. Check Ollama’s eval_count and eval_duration to compare generation speed. The Phase 4 worker gives Ollama 90 seconds per request, so slow local inference can cause otherwise classifiable pages to escalate to OpenAI.
+
+#### Step 1 Install and verify Ollama
+
+Run these commands on each worker VM as ubuntu. The current worker calls llama3.2:3b at http://localhost:11434/api/chat. The install pins Ollama 0.31.1, the version on VMs 2 and 3; VM 1 has 0.30.8. The repository’s drop-in 90-prompt-cache.conf, on all three live workers, sets LLAMA_ARG_CACHE_RAM=512.
+
+```bash
+curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=0.31.1 sh
+cd /home/ubuntu/crimson-repo
+sudo install -D -m 0644 worker/systemd/ollama.service.d/90-prompt-cache.conf \
+  /etc/systemd/system/ollama.service.d/90-prompt-cache.conf
+sudo systemctl daemon-reload
+sudo systemctl enable ollama
+sudo systemctl restart ollama
+ollama pull llama3.2:3b
+ollama list
+```
+
+VMs 2 and 3 also have a second drop-in, override.conf, with OLLAMA_KEEP_ALIVE=-1. recv.py already sends keep_alive -1 with every request, so that one changes nothing for Crimson, and the repository leaves it out. The live workers had llama3.2:3b installed with model ID a80c4f17acd5.
+
+Test the local chat endpoint with a short prompt. This also checks that Ollama returns the token probability information Crimson uses to score answers. Look for a reply under message and a populated logprobs field.
+
+```bash
+curl --fail-with-body --silent --show-error --max-time 90 \
+  http://localhost:11434/api/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"llama3.2:3b","stream":false,"logprobs":true,"top_logprobs":5,
+       "messages":[{"role":"user","content":"Reply with the word ready."}]}'
+```
+
+This checks the model and API independently of the queue. Step 4 checks that Crimson itself sends screened page text to the classifier.
+
+#### Step 2 Configure the OpenAI fallback
+
+The worker requirements include the openai package (2.45.0 on the live workers). For the full two-model setup, the worker needs outbound HTTPS access to the OpenAI API and a valid API key with access to gpt-4o-mini, Crimson’s default fallback model. Set both in the settings file:
+
+```bash
+OPENAI_API_KEY=replace-with-your-api-key
+OPENAI_MODEL=gpt-4o-mini
+```
+
+OPENAI_MODEL is optional when using the default. If you change it, the replacement needs to support the structured JSON response and token log probabilities that recv.py requests. Without an API key, confident local decisions can still complete. Cases that require the fallback will be logged for retry if the API call fails.
+
+#### Step 3 Start or restart the shared worker
+
+If the worker is already running, restart it to load new settings. Use the instance name assigned to that VM.
+
+```bash
+# Example for worker instance 1
+sudo systemctl restart crimson-worker@1.service
+systemctl status ollama crimson-worker@1.service --no-pager
+sudo journalctl -u crimson-worker@1.service -n 50 --no-pager
+```
+
+On a fresh worker where the unit is installed but hasn’t been started, use sudo systemctl enable --now crimson-worker@1.service. Classification begins when that worker receives a candidate that passes content screening.
+
+#### Step 4 Verify both classification paths
+
+1. Local decision. Ollama evaluates the page text and returns a yes or no with a reason. Crimson derives confidence from the model’s answer-token probabilities. A valid local answer with a score of 81 or higher is used directly.
+
+2. Fallback decision. If Ollama is unavailable, returns an unusable answer, or scores below 81, Crimson sends the cleaned page text to OpenAI and uses its verdict.
+
+3. Final outcome. A yes with confidence above 80 can be recorded as a confirmed HYIP. A positive result whose reason indicates unreadable text goes to follow-up. OpenAI errors and refusals also go to needs_retry.txt. A confirmed verdict is the handoff to enrichment.
+
+For worker @1, find the classifier logs by running:
+
+```bash
+cd /home/ubuntu/crimson/src
+find logs/1 -type f \( \
+  -name 'ollama_verdicts.txt' -o \
+  -name 'ollama_escalations.txt' -o \
+  -name 'openai_usage.txt' -o \
+  -name 'llm_scams.txt' -o \
+  -name 'needs_retry.txt' -o \
+  -name 'errors.txt' \
+\) -print
+```
+
+Follow the same hostname through the dated logs. ollama_verdicts.txt shows that a page reached classification. For an escalated hostname, ollama_escalations.txt records why it went to OpenAI, and openai_usage.txt records the returned token usage. Check the worker outcome or needs_retry.txt as well, since a recorded API response alone doesn’t establish that Crimson accepted the verdict.
+
+#### Step 5 Troubleshoot classification
+
+• The worker processes hostnames but no Ollama verdicts appear. Check the Phase 3 screening logs. Only pages that pass the content filter reach either model.
+
+• Ollama is unavailable or nearly every case escalates. Run sudo journalctl -u ollama -n 50 --no-pager, verify the exact model name with ollama list, and repeat the local API test. Then check ollama_verdicts.txt for the actual scores and reasons.
+
+• Escalations appear but OpenAI calls fail. Check errors.txt and needs_retry.txt for the affected hostname. Verify the settings file, outbound HTTPS access, and model access. Restart the worker after changing the key or model.
+
+• A hostname lands in needs_retry.txt. Treat that entry as a follow-up item. The worker can acknowledge the queue message after recording the outcome, so the log entry alone does not put the hostname back on the queue.
+
+Phase 4 is ready when a screened page produces a local verdict and an escalated page completes through the OpenAI fallback. A confirmed scam is unnecessary to verify either path.
+
+### Phase 5 Enrichment and Storage
+
+Phase 5 starts when a worker records a confirmed HYIP verdict. The same recv.py process collects additional evidence, writes it locally, and copies it to the broker over SSH using rsync. There is no separate Phase 5 service or queue. The setup is complete when a confirmed result and its screenshot evidence are present on both the worker and the broker. deploy/install-broker.sh does Step 1, and deploy/install-worker.sh does Step 2 and creates the worker’s key for Step 3.
+
+#### Step 1 Prepare storage on the broker
+
+SSH to the broker as ubuntu. The current deployment uses &lt;BROKER_IP&gt;. The workers send their results to /home/ubuntu/crimson/collected_results, which must be writable by ubuntu, the account the workers use for SSH.
+
+```bash
+sudo apt install -y rsync
+mkdir -p /home/ubuntu/crimson/collected_results
+test -w /home/ubuntu/crimson/collected_results
+```
+
+The worker’s rsync --mkpath option creates the nested result and evidence directories during transfer. Each worker instance writes under its own SYSNO, so keep instance names unique across VMs.
+
+#### Step 2 Check enrichment dependencies on each worker
+
+The worker requirements install python-whois, iocsearcher, Beautiful Soup, and curl_cffi. The worker VMs use /usr/bin/python3 and rsync 3.2.7. Check imports and confirm that rsync supports --mkpath.
+
+```bash
+/usr/bin/python3 -c 'import whois; from iocsearcher.searcher import Searcher
+from bs4 import BeautifulSoup; from curl_cffi import requests'
+rsync --help | grep -F -- --mkpath
+```
+
+The worker uses DNS to resolve the candidate hostname to an IPv4 address, queries WHOIS for the registration date, and sends the resolved IP to http://ip-api.com for network and location information. The IP endpoint used by the current code requires no API key. If the worker network restricts outbound requests, verify access to the configured IP endpoint over HTTP and to the WHOIS servers needed by the lookup. IOC extraction runs locally against the HTML already fetched by the worker.
+
+#### Step 3 Give each worker SSH access to the broker
+
+The worker expects a private key at /home/ubuntu/.ssh/id_ed25519 with no passphrase, because systemd cannot type one. install-worker.sh creates it and prints the public key. The broker accepts only key logins (PasswordAuthentication no), so ssh-copy-id cannot install the first key. Add it from a machine that can already log in to the broker, then connect once by hand and check the broker’s host fingerprint.
+
+```bash
+# On the worker, if the key does not already exist
+ssh-keygen -t ed25519 -f /home/ubuntu/.ssh/id_ed25519 -N ''
+# Print the public key, then append it to /home/ubuntu/.ssh/authorized_keys on the broker
+cat /home/ubuntu/.ssh/id_ed25519.pub
+# From a machine that can already log in to the broker (worker1.pub is an example name)
+ssh ubuntu@<BROKER_IP> 'cat >> /home/ubuntu/.ssh/authorized_keys' < worker1.pub
+# Back on the worker, connect once by hand and check the broker's host key fingerprint
+ssh -i /home/ubuntu/.ssh/id_ed25519 ubuntu@<BROKER_IP> true
+# Verify that the worker can authenticate without an interactive prompt
+ssh -o BatchMode=yes -o IdentitiesOnly=yes \
+  -i /home/ubuntu/.ssh/id_ed25519 ubuntu@<BROKER_IP> \
+  'test -w /home/ubuntu/crimson/collected_results && command -v rsync'
+```
+
+A successful test prints the broker’s rsync path. If it fails, verify that TCP 22 is reachable, the public key is authorized for the broker’s ubuntu account, and the key can be used without a prompt by the systemd worker. If you provisioned the broker at a different address, use that address here and check QUEUE_IP in the worker’s src/recv.py. The code uses QUEUE_IP for both RabbitMQ and the SSH destination.
+
+#### Step 4 Verify the transfer before waiting for a positive result
+
+Run this on the worker to send a small test file using the same SSH account and --mkpath behavior as the worker. It writes to a separate _setup_check directory.
+
+```bash
+broker=<BROKER_IP>
+probe=$(mktemp)
+printf 'Crimson Phase 5 storage check\n' > "$probe"
+rsync -avz --mkpath --timeout=60 \
+  -e 'ssh -i /home/ubuntu/.ssh/id_ed25519 -o BatchMode=yes -o ConnectTimeout=20' \
+  "$probe" \
+  "ubuntu@$broker:/home/ubuntu/crimson/collected_results/_setup_check/$(hostname).txt"
+```
+
+On the broker, verify that the file exists and contains Crimson Phase 5 storage check. This proves that the worker can write through SSH and that rsync can create the destination path. It does not require a classified site.
+
+#### Step 5 Verify a confirmed result end to end
+
+Leave the Phase 3 and 4 worker service running. When a site is confirmed, Phase 5 collects the page title, cleaned text, JavaScript references, WHOIS creation date, IP information, and indicators found in the HTML, such as cryptocurrency addresses or contact details. The result also includes the classifier’s model, verdict, confidence, and reason. The result log contains one timestamp-prefixed JSON record per line.
+
+For worker crimson-worker@1, compare these locations after a confirmed result:
+
+• On the worker, look in /home/ubuntu/crimson/src/results/1/results.log.&lt;YYMMDD&gt; for the result and /home/ubuntu/crimson/src/data/1/check/&lt;YYMMDD&gt;/ for the screenshot evidence.
+
+• On the broker, look in /home/ubuntu/crimson/collected_results/results/1/ and /home/ubuntu/crimson/collected_results/data/1/check/ for the corresponding copies.
+
+The worker runs two transfers after each confirmation, one for the result directory and one for the evidence directory. Verify both copies. The result file can arrive even if the evidence transfer fails. This is also the storage handoff. The Phase 6 feeder reads each worker VM’s local result logs, while the broker holds the centralized copies.
+
+#### Troubleshoot enrichment and storage
+
+• A result exists locally but is missing on the broker. Check rsync-failure.txt under /home/ubuntu/crimson/src/logs/&lt;SYSNO&gt;/&lt;YYMMDD&gt;/ and the worker’s systemd journal. Repeat the SSH and transfer checks. Look for permissions, an unsupported --mkpath option, or a full destination filesystem.
+
+• The result is present but the evidence directory is missing. Check the worker’s local data/&lt;SYSNO&gt;/check/ path first, then check the journal for the second transfer. The two transfers can succeed or fail independently.
+
+• WHOIS, IP, or IOC fields are missing. Check the same dated errors.txt. The current worker can save a result with NotFound for the creation date or null for a failed IP or IOC lookup. An empty IOC object can also mean the extractor found no matching indicators.
+
+• A sync failed and there are no new confirmations. The worker logs the failure and can still acknowledge the original queue item. A later confirmation syncs the whole result and evidence directories again, which can catch up the missed files. If you need them sooner, repeat the two rsync transfers from the worker’s existing directories.
+
+Live verification. The broker had both results and data directories for all six active worker IDs. Older worker IDs were also present from previous runs. Commission a new worker by matching a single confirmed hostname and date in the local result record, local evidence directory, and both broker copies.
+
+Phase 5 passes its initial setup check when the test file reaches the broker. It passes end-to-end verification when a confirmed site’s result record and screenshot evidence both reach the correct broker directories.
+
+### Phase 6 Authenticated Crawling
+
+Phase 6 takes confirmed HYIP results from Phase 5 and collects additional evidence from sites where authorized test access is available. It runs on the Ubuntu worker VMs, using each VM’s local result logs. The crawler can capture screenshots and save HTML from authenticated pages. The post-processing scripts extract wallet indicators from saved pages and build wallets.csv. This phase has its own systemd service and timer. It does not consume a RabbitMQ queue. deploy/install-worker.sh does Steps 1 and 3 and installs Step 5’s units, but does not enable the timer.
+
+#### Step 1 Prepare the worker
+
+The crawler lives in src/authentication_crawling, copied from the repository’s worker/crawler folder in Phase 3, Step 1, and uses the same /usr/bin/python3 setup. It adds SeleniumBase and uses Xvfb to run a graphical browser session on a server without a desktop; worker/crawler/requirements.txt and the xvfb package from Phase 3 install both. The default Chromium path is /usr/bin/chromium-browser. The post-processing shell script also needs the iocsearcher executable on its PATH.
+
+```bash
+/usr/bin/python3 -c 'from seleniumbase import Driver; from sbvirtualdisplay import Display'
+/usr/bin/chromium-browser --version
+command -v Xvfb
+test -x /home/ubuntu/.local/bin/iocsearcher
+```
+
+The crawler unit invokes /usr/bin/python3 and includes /home/ubuntu/.local/bin in PATH for post-processing. On all three worker VMs, SeleniumBase was 4.58.0 and iocsearcher was 2.8.3.
+
+#### Step 2 Verify the handoff from Phase 5
+
+feeder.py reads local results from /home/ubuntu/crimson/src/results/\*/results.log.\*. It normalizes the hostnames, appends new entries to urls.txt, and saves its deduplication state in fed_domains.txt. The crawler separately records its position in crawled_urls.txt. Keep these files together across restarts and redeployments so the crawler can resume its work.
+
+First, check which entries the feeder would add.
+
+```bash
+cd /home/ubuntu/crimson/src/authentication_crawling
+/usr/bin/python3 feeder.py \
+  --results '/home/ubuntu/crimson/src/results/*/results.log.*' \
+  --dry-run
+```
+
+Keep the glob quoted. The feeder expands it itself and can read results from multiple worker instances on the VM. On a clean start, “no new confirmed-scam domains to add” is expected until Phase 5 produces local results. The dry run writes no entries and leaves the feeder state untouched.
+
+#### Step 3 Check email and reporting before the first run
+
+1. Sign up for Mailinator Verified Pro. Crimson’s current email-confirmation setup requires the Verified Pro plan. On Mailinator’s plan page, select Get Verified under Verified Pro and complete the verification process. Once your account is active, sign in and open Team Settings. Copy the Private Domain and API Token. Use the domain exactly as shown, without the @ or inbox name. For example, if your test address is crimson-check@your-team.testinator.email, enter your-team.testinator.email. The live account’s private domain also ends in .testinator.email.
+
+2. Save the settings on each crawler VM. As ubuntu, open the settings file and fill in MAILINATOR_DOMAIN and MAILINATOR_API_KEY, the crawler’s sign-up values CRAWLER_PASSWORD, CRAWLER_PASSWORD_ALT and CRAWLER_SECOND_SECRET, and the Scam Busters values SCAMBUSTERS_FORM_ID, SCAMBUSTERS_REPORTER and SCAMBUSTERS_TEAM. The comments above ACCOUNT_PASSWORD, ACCOUNT_PASSWORD_ALT and SECOND_SECRET in crawler_script.py say what sites accept. FORM_ID is the ID in the Scam Busters form link below. Enter secrets in the file editor so they stay out of shell history and the repository.
+
+```bash
+nano /home/ubuntu/.crimson_env.systemd
+```
+
+3. Write the values into the crawler. crawler_script.py and submit_scambusters.py read these values from their own source, not from the environment, and the repository copies hold placeholders on those lines. Re-run the worker install script, or the envfile.py commands in Phase 3, Step 1, to fill them in, then check that no placeholder is left:
+
+```bash
+cd /home/ubuntu/crimson/src/authentication_crawling
+grep -n '<[A-Z_][A-Z_]*>' crawler_script.py submit_scambusters.py
+```
+
+The live VMs’ crawler scripts hold the Mailinator token in their source. If those copies were exposed, revoke that token and use a new one.
+
+Then send a test message to an inbox on the private domain and confirm it appears in Private Team Inbox. Use an authorized test site to verify that the crawler can retrieve its confirmation email.
+
+Scam Busters reporting. The crawler service creates .scambusters-crawl-start before crawling and calls submit_scambusters.py with --submit --since-file .scambusters-crawl-start. This sends qualifying reports from the current pass. Post-run commands can execute even if the crawl fails. Keep the schedule stopped during initial setup and review the standalone dry run first. Each VM records what it sent in scambusters_submitted.csv; preserve it if migrating an existing deployment.
+
+Scam Busters reporting form: https://docs.google.com/forms/d/e/&lt;SCAMBUSTERS_FORM_ID&gt;/viewform
+
+#### Step 4 Commission with an authorized test site
+
+Use a site you control or have explicit permission to test. Verify that its test signup or login works, that the crawler can capture the authenticated page, and that it saves the expected evidence. The crawler’s --url option is for a one-site test and leaves the batch input and resume checkpoint alone. Check logs/logfile.log and hyip_evidence.json after the run. Batch evidence files use the hyip_evidence_&lt;domain&gt;.json naming pattern.
+
+```bash
+cd /home/ubuntu/crimson/src/authentication_crawling
+/usr/bin/python3 crawler_script.py --url https://your-test-site.example/
+```
+
+After you have saved test HTML, run the post-processing steps from the crawler directory. Use a clean test checkout or evidence directory so the test only processes the files you intend.
+
+```bash
+cd /home/ubuntu/crimson/src/authentication_crawling
+export PATH="/home/ubuntu/.local/bin:$PATH"
+bash iocs_searcher.sh "$PWD"
+/usr/bin/python3 build_wallets.py
+/usr/bin/python3 submit_scambusters.py --dry-run
+```
+
+iocs_searcher.sh appends findings to iocs_results and tracks files it has already processed in iocs_results.log. The wallet builder writes wallets.csv. For a complete test of wallet extraction, use a fixture with a known test wallet and check the resulting row. A fixture without wallet indicators can produce an empty CSV. The reporting dry run lets you inspect what would be submitted.
+
+#### Step 5 Understand the schedule and logs
+
+The current deployment uses crimson-crawler.service for one crawl pass and crimson-crawler.timer to schedule it. The base timer is set to 03:00 UTC on the deployment’s UTC hosts. The VM 2 and VM 3 drop-ins replace that slot with 08:00 UTC and 11:00 UTC. Each drop-in clears the inherited calendar entry before setting the new one, so the three passes never share the Mailinator account at the same time. The timer is persistent, so a missed run can start immediately when the timer is activated. The service also defines per-pass site and Mailinator budgets.
+
+Install the crawler service and timer, and only the timer drop-in for that worker VM. install-worker.sh writes the drop-in for the time given with --crawler-time. Verify that the effective configuration has the intended slot, Python interpreter, PATH, and submission mode before commissioning with an authorized test. The November 28 audit observed successful recent crawler service runs and live submissions in the VM 2 and VM 3 journals.
+
+```bash
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 worker/systemd/crimson-crawler.service \
+  worker/systemd/crimson-crawler.timer /etc/systemd/system/
+# VM 2 only, for its 08:00 UTC slot. On VM 3 use vm3-schedule.conf (11:00 UTC).
+# VM 1 installs no drop-in and keeps the base 03:00 UTC slot.
+sudo install -D -m 0644 worker/systemd/crimson-crawler.timer.d/vm2-schedule.conf \
+  /etc/systemd/system/crimson-crawler.timer.d/schedule.conf
+sudo systemctl daemon-reload
+```
+
+For an installed unit, these commands inspect the configuration and logs.
+
+```bash
+systemctl cat crimson-crawler.service crimson-crawler.timer
+systemctl list-timers --all crimson-crawler.timer
+sudo journalctl -u crimson-crawler.service -n 100 --no-pager
+tail -n 50 /home/ubuntu/crimson/src/authentication_crawling/logs/logfile.log
+```
+
+• The feeder finds no domains. Check the local Phase 5 results on that worker and the feeder’s deduplication state. A result on the broker may belong to a different worker.
+
+• The browser fails to start. Check Xvfb, the Chromium binary, and SeleniumBase imports as ubuntu. If the shell test works but systemd fails, compare the interpreter and PATH in the effective service.
+
+• Screenshots exist but the wallet CSV is empty. Verify that the crawler also saved HTML, review iocs_results and iocs_timeouts.log, and check whether the test page actually contains an indicator.
+
+• The local wallet CSV exists but the broker copy is missing. The crawler units do not export wallets.csv to the broker. They leave it on each worker for local post-processing and reporting. Older copies still exist on the live broker from an earlier setup.
+
+Phase 6 passes commissioning when the feeder discovers the expected Phase 5 records, an authorized test produces authenticated evidence, and the saved HTML yields the expected wallet output in a reporting dry run.
+
+After commissioning passes, enable the schedule on each crawler VM and check that NEXT in the timer list shows that VM’s slot. Every scheduled pass submits its verdict-A sites to Scam Busters.
+
+```bash
+sudo systemctl enable --now crimson-crawler.timer
+systemctl list-timers --all crimson-crawler.timer
+```

@@ -16,7 +16,9 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'authentication_crawling'))
+sys.path.insert(0, next(d for d in (os.path.join(HERE, '..', '..', 'worker', 'crawler'),  # this repository
+                                    os.path.join(HERE, '..', 'authentication_crawling'))  # crawler-test/ copy
+                        if os.path.isdir(d)))
 import hyip_classifier as hc  # noqa: E402
 from run_batch import label_side  # noqa: E402
 

@@ -10,7 +10,9 @@ FAMS = ['broker/trading', 'call-center', 'MLM', 'news/review funnel', 'mining/ge
 
 rows = json.load(open(os.path.join(HERE, 'report_data.json'), encoding='utf-8'))['rows']
 out = {r['k']: {'region': r['region'], 'H': r['HYIP'], 'O': r['OTHER'], 'fam': {f: r[f] for f in FAMS}} for r in rows}
-path = os.path.join(HERE, '..', 'authentication_crawling', 'hyip_features.json')
+path = os.path.join(next(d for d in (os.path.join(HERE, '..', '..', 'worker', 'crawler'),  # this repository
+                                     os.path.join(HERE, '..', 'authentication_crawling'))  # crawler-test/ copy
+                         if os.path.isdir(d)), 'hyip_features.json')
 with open(path, 'w', encoding='utf-8') as f:  # one feature per line
     f.write('{\n' + ',\n'.join(f"{json.dumps(k)}: {json.dumps(out[k])}" for k in sorted(out)) + '\n}\n')
 print(f"{len(out)} features -> {os.path.normpath(path)}")

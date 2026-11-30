@@ -39,7 +39,9 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CRAWLER = os.path.join(HERE, '..', 'authentication_crawling', 'crawler_script.py')
+CRAWLER = os.path.join(next(d for d in (os.path.join(HERE, '..', '..', 'worker', 'crawler'),  # this repository
+                                        os.path.join(HERE, '..', 'authentication_crawling'))  # crawler-test/ copy
+                            if os.path.isdir(d)), 'crawler_script.py')
 RUNS = os.path.join(HERE, '..', 'runs')
 RESULTS = os.path.join(HERE, 'results')
 SITES = os.path.join(HERE, 'sites.csv')

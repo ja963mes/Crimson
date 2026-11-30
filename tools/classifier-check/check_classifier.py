@@ -1,6 +1,9 @@
 """Re-classify a labelled CSV with the current hyip_classifier: blind-run evidence features + fetched pages."""
 import csv, json, os, re, sys, collections
-sys.path.insert(0, r"D:\Coding\crimson\crawler-test\authentication_crawling")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, next(d for d in (os.path.join(HERE, '..', '..', 'worker', 'crawler'),  # this repository
+                                    os.path.join(HERE, '..', 'authentication_crawling'))  # crawler-test/ copy
+                        if os.path.isdir(d)))
 import hyip_classifier as hc
 csv_path, run_dir, pages = sys.argv[1], sys.argv[2], sys.argv[3]
 rows = list(csv.DictReader(open(csv_path, encoding='utf-8-sig')))

@@ -1,60 +1,122 @@
-# Crimson — Scripts
+# Crimson
 
-## What is Crimson
+Crimson finds cryptocurrency investment scam websites (HYIPs: sites that promise high daily returns on crypto deposits) soon after they get a TLS certificate, collects the wallet addresses they use to take deposits, and reports both to Scam Busters. It is based on the WWW '25 paper *"The Poorest Man in Babylon: A Longitudinal Study of Cryptocurrency Investment Scams"* (Muzammil et al.), code at [pragseclab/Crimson](https://github.com/pragseclab/Crimson).
 
-Crimson finds cryptocurrency investment scam websites (HYIPs: sites that promise high daily returns on crypto deposits) soon after they get a TLS certificate, and collects the wallet addresses they use to take deposits. It is based on the WWW '25 paper *"The Poorest Man in Babylon: A Longitudinal Study of Cryptocurrency Investment Scams"* (Muzammil et al.), code at [pragseclab/Crimson](https://github.com/pragseclab/Crimson).
+This repository holds everything needed to rebuild Crimson from nothing on new VMs: the code, the systemd units, the server configuration, pinned Python dependencies, install scripts, and the setup and operations guide, [docs/project-overview.md](docs/project-overview.md).
 
 ## How it works
 
 Crimson has two parts: a **detection pipeline** that finds the scam sites, and a **crawler** that goes inside them to find where the money goes.
 
-**Detection pipeline.** Every website that switches on HTTPS gets a certificate, and every certificate is published in public Certificate Transparency logs. Crimson watches those logs, so it sees new sites within minutes of their creation. That is tens of millions of domains a day, so the pipeline narrows them down in stages. Each stage is cheaper than the next and removes most of what is left:
+**Detection pipeline.** Every website that switches on HTTPS gets a certificate, and every certificate is published in public Certificate Transparency logs. Crimson watches those logs through a CertStream feed, so it sees new sites within minutes of their creation. That is tens of millions of domains a day, so the pipeline narrows them down in stages. Each stage is cheaper than the next and removes most of what is left:
 
 1. **Name:** keep only domains whose names sound like crypto or investing.
-2. **Page content:** after a short wait to let the site go live, visit it and keep only pages that talk about investing, coins and returns together.
-3. **Judgement:** a language model reads the remaining pages and decides whether each one is an investment scam.
+2. **Page content:** after a 12-hour wait to let the site go live, visit it and keep only pages that talk about investing, coins and returns together.
+3. **Judgement:** a local language model (Ollama, llama3.2:3b) reads the remaining pages and decides whether each one is an HYIP. Pages it is unsure of go to OpenAI.
 
 A central queue hands the domains out to several worker machines, so many sites are checked in parallel.
 
-**Crawler.** A scam site's home page rarely shows the wallet address that victims pay into. That address appears only once someone has an account and goes to deposit. For each confirmed site, the crawler acts like a new victim: it signs up with a disposable e-mail address, confirms the account, logs in, opens the deposit page for each payment method on offer, and records the wallet address shown. What it sees inside the site also confirms whether the site really is an investment scam.
+**Crawler.** A scam site's home page rarely shows the wallet address that victims pay into. That address appears only once someone has an account and goes to deposit. For each confirmed site, the crawler acts like a new victim: it signs up with a disposable e-mail address, confirms the account, logs in, opens the deposit page for each payment method on offer, and records the wallet address shown. What it sees inside the site also confirms whether the site really is an HYIP.
 
-**Result.** A steady list of live scam sites and the wallets behind them. The wallets can be traced on the blockchain to measure losses, and the sites and wallets are reported so they can be blocked.
+**Result.** A steady list of live scam sites and the wallets behind them, reported to Scam Busters automatically after each crawl.
 
-## `src/`
+## Machines
 
-### `cron.py`
-Supervises the certstream-server process. Polls its status every 15 seconds and restarts it if it has died, logging to `../server-logs/server.log`.
+| Role | Runs | Live VM |
+|---|---|---|
+| Broker | RabbitMQ; `listen.py` (CertStream feed → `urls`); two `send.py` filters (`urls` → `incubation_queue`, 12 h → `cryptoscams`); the central copy of all results | VM4 |
+| Worker | two `recv.py` instances (`cryptoscams` → screening → Ollama/OpenAI → results); Ollama; the daily crawler pass | VM1, VM2, VM3 |
 
-### `listen.py`
-Connects to the external CertStream WebSocket (`CERTSTREAM_URL`, `ws://<CERTSTREAM_IP>:8080/` by default) and publishes each raw certificate-update message to the `urls` RabbitMQ queue. Runs on the broker host (<BROKER_IP>) alongside `send.py`.
+The CertStream feed is an external service, not part of this repository.
 
-### `send.py`
-The URL filter. Consumes `urls`, pulls every domain out of each certificate, and keeps only those whose name matches the crypto keyword list via `keyword_utils`. Survivors are de-duplicated through a 50,000-entry LRU cache and published to `incubation_queue`, which holds each domain for 12 hours before dead-lettering it into `cryptoscams`. Logs which domains passed, were deduped, and were sent.
+## Repository layout
 
-### `recv.py`
-The worker. Consumes `cryptoscams` and, for each domain: fetches the site (HTTPS first, browser User-Agent, certificate errors ignored), extracts and sanitizes the page text, then applies the content filter, which requires investment words, coin words, and context words to all be present. An HYIP phrase (such as "investment plans" or "2% daily") can stand in for the investment word. Pages with exclusion words that mark another kind of site (token presales and airdrops, parked domains, QFS pages, or two different gambling words) are dropped unless they also contain an HYIP phrase, and each is logged to `content_excluded.txt`. Pages with under 150 characters of DOM text fall back to a Selenium screenshot plus Tesseract OCR, and the content filter then runs on the OCR text and DOM text combined, as in the published artifact. Survivors go to `evaluate_hybrid()`, which asks the local Ollama model first and escalates to OpenAI only when the local verdict is `unsure` or below the confidence bar. Both prompts target HYIP (high-yield investment program) sites only; other crypto scams such as drainers, airdrops and meme coins count as "no". Domains confirmed above the bar are enriched with WHOIS, IP and IOC data, then rsynced to `collected_results/` on the broker host (`QUEUE_IP`, <BROKER_IP>). Takes `SYSNO` and `SCREENNO` as command-line arguments.
+```
+broker/                       deployed to the broker's /home/ubuntu/crimson/src
+  listen.py                   CertStream feed -> RabbitMQ urls
+  send.py                     URL filter: urls -> incubation_queue
+  test_pipeline.py            moves 3 incubating domains straight to the workers, for testing
+  cron.py                     supervised the old self-hosted CertStream server (not used now)
+  crimson-listener-health.sh  restarts the listener when it runs but cannot publish
+  utils/                      keyword_utils.py and its word model merged_crypto_words.txt.gz
+  rabbitmq/                   rabbitmq.conf and set-policies.sh (queue caps, lazy queues)
+  systemd/                    listener, filter and health-check units; RabbitMQ start-timeout drop-in
+  requirements.txt
+worker/                       deployed to each worker's /home/ubuntu/crimson/src
+  recv.py                     the worker: fetch, screen, screenshot + OCR, classify, enrich, sync
+  validate.py                 offline HYIP check of OCR text (not used by the services)
+  utils/                      screenshot.py, keyword_utils.py and its word models
+  crawler/                    deployed as src/authentication_crawling (the authenticated crawler)
+  systemd/                    worker, crawler and Chromium-cleanup units, timer drop-ins,
+                              tmpfiles rule, Ollama drop-in
+  requirements.txt            worker packages (crawler/requirements.txt adds the crawler's)
+deploy/
+  install-broker.sh           sets up a broker on a fresh Ubuntu 22.04 VM
+  install-worker.sh           sets up a worker on a fresh Ubuntu 22.04 VM
+  crimson.env.example         every setting and secret a VM needs (copy to ~/.crimson_env.systemd)
+  envfile.py                  reads that file and fills the placeholders below into the code
+docs/
+  project-overview.md         setup and operations guide: every phase, how to check it, troubleshooting
+tools/                        research and test tools that do not run on the VMs
+```
 
-### `validate.py`
-Classifies OCR-extracted text as HYIP or not by piping it to a local LLM through a subprocess, using the same HYIP-only prompt as `recv.py`. Validates that the model's JSON reply contains `answer` and `reason` keys, and retries up to five times with a correction prompt appended when the format is wrong.
+The repository is public, so real values are placeholders in the code: `<BROKER_IP>` in `recv.py`, `<CERTSTREAM_IP>` in the listener, the Mailinator settings and sign-up passwords in `crawler_script.py`, and the Scam Busters form ID, reporter and team in `submit_scambusters.py`. The install scripts fill them in from each VM's settings file. Keep a private copy of those settings files.
 
-### `test_pipeline.py`
-Pulls three domains out of `incubation_queue` and republishes them directly into `cryptoscams`, bypassing the 12-hour incubation wait so the workers can be exercised immediately.
+## Rebuilding Crimson
 
-## `src/utils/`
+You need four Ubuntu 22.04 VMs (one broker, three workers whose CPUs expose AVX2), an external CertStream feed, an OpenAI API key, a Mailinator Verified Pro account, and the Scam Busters form details. Then, as `ubuntu` on each VM:
 
-### `keyword_utils.py`
-The URL filter's matching logic. Splits a domain into component words with wordninja using the merged crypto word model, then tests those tokens against the crypto keyword set — exact match for short keywords, prefix match for keywords of six characters or more. Also holds the domain whitelist that exempts known-good hosts.
+```bash
+git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
+cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
+chmod 600 /home/ubuntu/.crimson_env.systemd
+nano /home/ubuntu/.crimson_env.systemd
 
-### `screenshot.py`
-Headless Chrome full-page screenshot helper used by `recv.py`. Ignores certificate errors, sends a real Chrome User-Agent, and tries HTTPS before falling back to HTTP.
+# on the broker
+bash /home/ubuntu/crimson-repo/deploy/install-broker.sh
+# on each worker, with its own instance names and crawler slot
+bash /home/ubuntu/crimson-repo/deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00
+```
 
-## `src/authentication_crawling/`
+Then authorize each worker's SSH key on the broker, check each phase, commission the crawler, and enable its timer. [docs/project-overview.md](docs/project-overview.md) walks through all of it and gives every step by hand as well. The install scripts have not yet been run end to end on fresh VMs.
 
-### `crawler_script.py`
-Browser automation that registers accounts on confirmed scam sites. Generates random names, emails, and fake wallet addresses for each supported coin; predicts and fills sign-up form fields; handles checkboxes, dropdowns, alerts, and CAPTCHA detection; logs in; screenshots the authenticated pages; and follows up to 25 internal links per site.
+## File reference
 
-### `feeder.py`
-Bridges detection to crawling. Reads confirmed-scam records from the results logs, normalizes each `url` field into a full URL, de-duplicates against domains already handed to the crawler, and appends the new ones to `urls.txt`. Appends only — never rewrites or reorders — so the crawler's single-URL checkpoint stays valid.
+### Broker
 
-### `iocs_searcher.sh`
-Runs `iocsearcher` across every HTML file in a given directory, extracting 26 indicator types including cryptocurrency addresses, onion addresses, emails, phone numbers, and social media handles. Keeps a log of processed files so nothing is scanned twice.
+**`listen.py`** connects to the CertStream WebSocket (`CERTSTREAM_URL`) and publishes each raw certificate-update message to the `urls` queue. It reconnects the feed with backoff, writes `sender-logs/websocket_listener.log`, and logs an hourly message count to `hourly_reports/`. It logs in to RabbitMQ as the local guest account.
+
+**`send.py`** is the URL filter. It consumes `urls`, takes every hostname from `data.leaf_cert.all_domains`, and keeps those whose name matches the crypto keyword rules in `keyword_utils`. Survivors are de-duplicated through a 50,000-entry LRU cache per instance and published to `incubation_queue`, which it declares with a 12-hour message TTL and a dead-letter route into `cryptoscams`. Logs go to `logs/<YYMMDD>/` (`passed_url_filter.txt`, `deduped.txt`, `sent.txt`).
+
+**`utils/keyword_utils.py`** splits a hostname into words with wordninja, using the merged crypto word model (`merged_crypto_words.txt.gz`: Table 11's terms followed by an English word list), and tests the words against the crypto keyword set. It also skips a whitelist of known-good hosts, eight shared hosting platforms, and cPanel service subdomains, none of which has produced an HYIP.
+
+**`rabbitmq/`** holds the broker's `rabbitmq.conf` (listener on all interfaces, 3 GB free-disk limit, 0.6 memory watermark) and `set-policies.sh`, which caps `urls` at 1 GiB and `cryptoscams` at 1,000,000 messages (oldest dropped first) and makes all three queues lazy.
+
+**`crimson-listener-health.sh`**, run every minute by `crimson-listener-health.timer`, restarts the listener when it is running but has lost its RabbitMQ connection or is failing to publish.
+
+### Worker
+
+**`recv.py`** consumes `cryptoscams` one domain at a time and, for each one:
+
+1. fetches the site over HTTPS with curl_cffi impersonating Chrome, and drops it if the cleaned HTML text is under 300 bytes;
+2. applies the content filter to the HTML text and title: investment, coin and context words must all be present (an HYIP phrase such as "investment plans" can stand in), and pages marked as another kind of site are excluded;
+3. takes a Chromium screenshot and reads it with Tesseract, drops pages with under 300 bytes of OCR text, and applies the content filter again to the OCR and HTML text combined;
+4. classifies the OCR text with Ollama (llama3.2:3b, the paper's Appendix B prompt plus HYIP-only additions, confidence from the answer's token probabilities). A local verdict at 81 or above stands; anything else goes to OpenAI (gpt-4o-mini);
+5. for a confirmed HYIP (yes, confidence above 80), records the WHOIS creation date, IP information from ip-api.com, IOCs from iocsearcher and the page's JavaScript libraries in `results/<SYSNO>/results.log.<YYMMDD>`, keeps the screenshot in `data/<SYSNO>/check/`, and rsyncs both to the broker's `collected_results/`.
+
+Each domain has a 300-second limit. It takes `SYSNO` (the instance name, used in every output path) and `SCREENNO` as arguments.
+
+**`utils/screenshot.py`** takes the full-page screenshot with headless snap Chromium (`/usr/bin/chromium-browser`, `/usr/bin/chromedriver`), HTTPS only, and makes sure a hung browser is killed.
+
+**`crawler/`** is the authenticated crawler, run once a day by `crimson-crawler.timer`:
+
+- `feeder.py` appends newly confirmed domains from this worker's results to `urls.txt`, de-duplicated against `fed_domains.txt`.
+- `crawler_script.py` crawls `urls.txt` with SeleniumBase in a headed Chromium under Xvfb. It signs up (Mailinator for confirmation e-mails, within per-day API budgets), logs in, opens each payment method's deposit page, saves pages and screenshots, and writes `hyip_evidence_<domain>.json`. Its checkpoint is `crawled_urls.txt`.
+- `hyip_classifier.py` (with `hyip_features.json`) decides from what the crawler saw whether a site is an HYIP (A) or another kind of scam (B).
+- `iocs_searcher.sh` runs iocsearcher over the saved pages; `build_wallets.py` turns its output into `wallets.csv`.
+- `submit_scambusters.py` reports each verdict-A site and its wallets to the Scam Busters form and records what it sent in `scambusters_submitted.csv`.
+- `other/names.txt` supplies names for sign-up forms.
+
+### Tools
+
+Not deployed: `tools/regression` (fixed-site crawler regression runs), `tools/classifier-check` and `tools/hyip-research` (HYIP classifier evaluation and the feature research behind it), `tools/llm-agent` (an LLM browser agent compared against the crawler), and `tools/eval_prompt.py`.

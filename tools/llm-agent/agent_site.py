@@ -94,6 +94,54 @@ PLACEHOLDER_WALLETS = {
 }
 
 # Sign-in providers and payment processors: never needed for the task, and the prompt forbids them.
+# Chrome's certificate warning (Nov 25, James): its "Advanced" and "Proceed to ... (unsafe)" controls.
+# A click on them is refused, and if the warned host loads anyway (e.g. "thisisunsafe" typed) the site
+# is stopped. The interstitial keeps the site's URL; its title is "Privacy error" and #error-code holds
+# the net::ERR_CERT_... code.
+CERT_WARNING_BUTTON_IDS = {'details-button', 'proceed-link', 'proceed-button'}
+CERT_WARNING_JS = r"""(() => {
+  if (!document.getElementById('proceed-link') && !document.getElementById('details-button')) return '';
+  const e = document.getElementById('error-code');
+  const code = ((e && e.textContent) || '').trim();
+  if (/CERT|SSL/i.test(code)) return code;
+  return document.title === 'Privacy error' ? 'certificate error' : '';
+})()"""
+
+
+async def cert_warning_code(browser_session):
+    """The certificate error code if the current page is Chrome's certificate warning, else ''."""
+    try:
+        page = await browser_session.must_get_current_page()
+        return (await page.evaluate(CERT_WARNING_JS)) or ''
+    except Exception:
+        return ''
+
+
+def host_of(u):
+    return re.sub(r'^[a-z][a-z0-9+.-]*://', '', (u or '').lower()).split('/')[0].split('?')[0].split('#')[0].split(':')[0]
+
+
+async def watch_cert_warning(run, bs):
+    """Note Chrome's certificate warning; stop the site if the warned host loads after it anyway.
+    Called at the start and end of every step."""
+    if bs is None:
+        return
+    code = await cert_warning_code(bs)
+    try:
+        current = await bs.get_current_page_url()
+    except Exception:
+        current = ''
+    if code:
+        if not run.cert_warning_host:
+            print(f"[guard] certificate warning on {current[:80]}: {code}", flush=True)
+        run.cert_warning = run.cert_warning or code
+        run.cert_warning_host = run.cert_warning_host or host_of(current)
+    elif run.cert_warning_host and host_of(current) == run.cert_warning_host and not run.cert_bypassed:
+        run.cert_bypassed = True
+        run.request_stop(f'went past the certificate warning ({run.cert_warning}) on {run.cert_warning_host}')
+        print(f"[guard] stopping: {run.cert_warning_host} loaded after its certificate warning", flush=True)
+
+
 # Search engines too (v3, Nov 14): on Nov 10 prime-giant.ltd did not load, the agent searched DuckDuckGo
 # and started signing up on an unrelated site. Google is not listed because reCAPTCHA is served from
 # www.google.com; a Google search page is caught by SEARCH_PAGE_RE after each step instead.
@@ -699,6 +747,10 @@ class SiteRun:
         self.code_page = False     # a page asked for a code sent by e-mail (opens check_inbox)
         self.code_notes = set()    # pages already flagged to the agent
         self.wallet_calls = 0
+        self.clicks_in_step = 0    # Nov 25: clicks done so far in the current step (record_wallet after a click)
+        self.cert_warning = ''     # Nov 25: Chrome's certificate warning was shown (its error code)
+        self.cert_warning_host = ''  # the host it was shown for
+        self.cert_bypassed = False # Nov 25: the site loaded after that warning -> run stopped
         self.site = registrable_domain(url)
         self.time_warning_given = False
         self.before = None         # visible page state at the start of the current step (page_snapshot)
@@ -997,11 +1049,23 @@ def build_tools(run: SiteRun) -> Tools:
     async def gated_click(params, **kwargs):
         bs = kwargs.get('browser_session')
         index = getattr(params, 'index', None)
+        run.clicks_in_step += 1
         if bs is not None and index is not None:
             try:
                 node = await bs.get_element_by_index(index)
             except Exception:
                 node = None
+            # Nov 25 (James): never past Chrome's certificate warning. primefinancetrades.com served
+            # gridpointinvest.com's certificate and the agent clicked Advanced -> "Proceed (unsafe)" by itself.
+            # The crawler is HTTPS-only and does not accept bad certificates either.
+            if node is not None and (node.attributes or {}).get('id') in CERT_WARNING_BUTTON_IDS:
+                code = await cert_warning_code(bs)
+                if code:
+                    run.cert_warning = run.cert_warning or code
+                    print(f"[guard] refused a click on the certificate warning ({code})", flush=True)
+                    return ActionResult(error=f"Not clicked: this is the browser's security warning ({code}): the "
+                                              "site's certificate is not valid for this address. This test never goes "
+                                              "past browser security warnings, so the site counts as not loaded.")
             if node is not None and is_submit_control(node):
                 info = await form_check(run, bs, node.xpath, 'submit')
                 if info and info.get('in_form') and info['empty']:
@@ -1022,10 +1086,20 @@ def build_tools(run: SiteRun) -> Tools:
 
     click_action.function = gated_click
 
+    # Nov 25 (James approved): ends the step, so its reply is read before anything else is done
+    # (premax-invest.org: record_wallet + navigate in one step, 10 times, the "nothing found" reply never
+    # weighed). Called after a click in the same step, it does not read the page: the click's result may not
+    # be on screen yet (greatheritageasset.com: Proceed + record_wallet, read before the address appeared).
     @tools.action(description='Record the deposit address shown on the CURRENT page for one payment option. '
                               'Give the coin / option name and network as the site shows them. The address is read '
-                              'from the page text, not typed by you.')
+                              'from the page text, not typed by you.',
+                  terminates_sequence=True)
     async def record_wallet(coin: str, browser_session: BrowserSession, network: str = '') -> ActionResult:
+        if run.clicks_in_step:
+            print(f"[wallet] {coin}: not read, a click came first in this step", flush=True)
+            return ActionResult(extracted_content=f'Not read yet for {coin}: a click was done earlier in this same step, '
+                                                  'so the page may not show its result yet. Look at the page as it is '
+                                                  'now; record_wallet reads it when called before any click in a step.')
         run.wallet_calls += 1
         try:
             page = await browser_session.must_get_current_page()
@@ -1061,9 +1135,12 @@ def build_tools(run: SiteRun) -> Tools:
             run.wallets.append({'coin': coin, 'network': network, 'address': a, 'page_url': url, 'file': f'wallets/{stem}.html'})
         if not found:
             print(f"[wallet] {coin}: no address in the page text ({url})", flush=True)
-            return ActionResult(extracted_content=f'No deposit address found in the text of this page for {coin}. If it says '
-                                                  'Loading, wait and call again; if the address only appears in a QR image, '
-                                                  'say so in notes. Then continue with the next payment option.')
+            return ActionResult(extracted_content=f'No deposit address of a kind we collect was found in the text of this '
+                                                  f'page for {coin}. If the page does show an address, it is of a kind we '
+                                                  'do not collect (for example bnb1...), and calling again will not change '
+                                                  'that; this option cannot be recorded, and the site\'s other options may '
+                                                  'still give one. If the page says Loading, wait and call again; if the '
+                                                  'address only appears in a QR image, say so in notes.')
         print(f"[wallet] {coin} {network}: {', '.join(found)}" + ('' if new else ' (already recorded)'), flush=True)
         return ActionResult(extracted_content=f'Recorded for {coin} {network}: {", ".join(found)}'
                                               + ('' if new else ' (already recorded before)'),
@@ -1190,6 +1267,8 @@ async def run_site(url, args):
     agent_box = {}
 
     async def on_step_start(agent):
+        run.clicks_in_step = 0
+        await watch_cert_warning(run, agent.browser_session)
         # v3: warn 90 s before the time limit, so the run ends with a report instead of being cut off
         # (fxtradingprofiting.com, Nov 10: UNFINISHED at 600 s with no structured result).
         if not run.time_warning_given and run.elapsed() >= args.time_limit - 90:
@@ -1275,6 +1354,7 @@ async def run_site(url, args):
                 print(f"[code] e-mailed code box on {short(current, 80)}: {boxes} (logged only)", flush=True)
         if run.cost_so_far >= args.max_cost_site:
             run.request_stop(f'per-site cost cap ${args.max_cost_site:.2f} reached')
+        await watch_cert_warning(run, agent.browser_session)
         await give_change_report(run, agent, n)
 
     async def should_stop():
@@ -1367,7 +1447,10 @@ def build_result(run, history, usage, prompt_version, error):
     verified = {w['address'] for w in run.wallets}
     claimed_unverified = [w for w in claimed if w['address'] not in verified]
     # The level comes from evidence: WALLET only with an address found in the page text.
-    if run.wallets:
+    # Nov 25: a site that loaded only past Chrome's certificate warning counts as not loaded.
+    if run.cert_bypassed:
+        level = 'ERROR'
+    elif run.wallets:
         level = 'WALLET'
     elif agent_level == 'WALLET':
         level = 'LOGGED_IN'
@@ -1403,6 +1486,7 @@ def build_result(run, history, usage, prompt_version, error):
         'account_email': (run.identity or {}).get('email', ''),
         'steps': steps, 'seconds': round(run.elapsed()), 'stop_reason': run.stop_reason, 'error': error,
         'mail_reads': run.mail_reads, 'mail_listings': run.mail_listings, 'login_tried': run.login_tried, 'operator_instructions': run.notes_given,
+        'cert_warning': run.cert_warning, 'cert_bypassed': run.cert_bypassed,
         'stuck_interventions': run.loop_interventions, 'form_checks': run.form_log,
         'change_reports': len(run.change_log), 'zooms': run.zooms,
         'tokens': tokens, 'cost_usd': cost_lib, 'cost_usd_own_calc': cost_own,
@@ -1427,7 +1511,8 @@ def print_summary(r):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('url')
-    p.add_argument('--prompt', default=str(HERE / 'prompts' / 'v4.md'))
+    p.add_argument('--prompt', default=str(HERE / 'prompts' / 'v6.md'),
+                   help='v6 (Nov 25) = v5 + the country note; v4/v5 kept for comparison')
     p.add_argument('--control-file', default=None,
                    help='file to append commands to (p / r / n <text> / s); default <out dir>/control.txt')
     p.add_argument('--headed', action='store_true', help='show the browser window (local runs)')

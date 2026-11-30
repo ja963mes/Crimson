@@ -22,7 +22,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
-sys.path.insert(0, os.path.join(HERE, '..', 'authentication_crawling'))
+sys.path.insert(0, next(d for d in (os.path.join(HERE, '..', '..', 'worker', 'crawler'),  # this repository
+                                    os.path.join(HERE, '..', 'authentication_crawling'))  # crawler-test/ copy
+                        if os.path.isdir(d)))
 import hyip_classifier as hc  # noqa: E402
 
 FAMS = hc.OTHER_FAMILIES
