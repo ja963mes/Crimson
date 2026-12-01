@@ -118,13 +118,18 @@ if [ $OLLAMA = 1 ]; then
     if ! ollama --version 2>/dev/null | grep -qF "$OLLAMA_VERSION"; then
         curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=$OLLAMA_VERSION sh
     fi
+    # Restart Ollama only when its drop-in changed: a restart unloads the model.
+    OLLAMA_CHANGED=0
+    cmp -s "$REPO/worker/systemd/ollama.service.d/90-prompt-cache.conf" \
+        /etc/systemd/system/ollama.service.d/90-prompt-cache.conf || OLLAMA_CHANGED=1
     sudo install -D -m 0644 "$REPO/worker/systemd/ollama.service.d/90-prompt-cache.conf" \
         /etc/systemd/system/ollama.service.d/90-prompt-cache.conf
     sudo systemctl daemon-reload
     sudo systemctl enable ollama
-    sudo systemctl restart ollama
+    if [ $OLLAMA_CHANGED = 1 ]; then sudo systemctl restart ollama; else sudo systemctl start ollama; fi
     sleep 5
-    ollama pull "$OLLAMA_MODEL"
+    # The pull draws a progress bar; keep only its last line so the install log stays readable.
+    ollama pull "$OLLAMA_MODEL" 2>&1 | tr '\r' '\n' | tail -n 1
     curl -fsS --max-time 120 http://localhost:11434/api/chat -d "{\"model\":\"$OLLAMA_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ready.\"}],\"stream\":false,\"logprobs\":true,\"top_logprobs\":5}" \
         | python3 -c "import sys, json; r = json.load(sys.stdin); assert r.get('logprobs'), 'no logprobs'; print('Ollama answered:', r['message']['content'].strip()[:40])"
 fi

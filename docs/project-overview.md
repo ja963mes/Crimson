@@ -358,23 +358,25 @@ These steps rebuild Crimson on new VMs. Each install script does the setup work 
 2. On the broker, as ubuntu, clone the repository, create the settings file (Creating the settings file), and run the broker install script (Installing with the scripts). It sets up Phases 1 and 2 and starts the listener and both filters.
 
 ```
+sudo apt update && sudo apt install -y git
 git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
 cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
 chmod 600 /home/ubuntu/.crimson_env.systemd
 nano /home/ubuntu/.crimson_env.systemd
-bash /home/ubuntu/crimson-repo/deploy/install-broker.sh
+bash /home/ubuntu/crimson-repo/deploy/install-broker.sh 2>&1 | tee /home/ubuntu/install-broker.log
 ```
 
 3. On each worker, as ubuntu, clone the repository, create the settings file with the same RabbitMQ account and the broker’s address, and run the worker install script (Installing with the scripts). Give every worker instance its own name, and give each VM its own crawler slot. The live layout is shown below. The script sets up Phases 3 to 6, starts the workers, and installs the crawler timer without enabling it.
 
 ```
+sudo apt update && sudo apt install -y git
 git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
 cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
 chmod 600 /home/ubuntu/.crimson_env.systemd
 nano /home/ubuntu/.crimson_env.systemd
 # VM 1. VM 2 uses --instances "2 2-2" --crawler-time 08:00, VM 3 "3 3-2" and 11:00.
 bash /home/ubuntu/crimson-repo/deploy/install-worker.sh \
-  --instances "1 1-2" --crawler-time 03:00
+  --instances "1 1-2" --crawler-time 03:00 2>&1 | tee /home/ubuntu/install-worker.log
 ```
 
 4. Each worker install prints its SSH public key. Add every key to /home/ubuntu/.ssh/authorized_keys on the broker, then connect once from each worker and check the broker’s host key (Phase 5, Step 3). Until a worker’s key is added, its confirmed results stay on the worker; the next confirmation after that copies the whole results and evidence folders.
@@ -445,7 +447,7 @@ What each script does, in order, with the section that explains each step:
 
 A successful run ends with "Broker installed from <commit>" or "Worker installed from <commit>, instances: ..." and a short list of next steps. The worker's next steps include its SSH public key, which has to be added on the broker (Phase 5, Step 3), and the command that enables the crawler timer once the crawler is commissioned (Phase 6).
 
-If a script stops early, it stopped at the first command that failed; the last lines of its output name it, after an ERROR: line when the script itself caught the problem. Common causes are an empty setting, no internet access, and a package mirror or the Ollama download being briefly unavailable. Fix the cause and run the same command again. Both scripts are safe to re-run: they overwrite the deployed copies of the repository's files and restart the services that use them, and they leave the queues, results, logs and the crawler's progress files alone. install-broker.sh restarts RabbitMQ only when rabbitmq.conf or its drop-in changed. When it does, every connection drops: the filters and the listener restart with RabbitMQ, and each worker's service restarts once and reconnects by itself within a minute. Check the workers afterwards with the Daily health check. Re-running is also how you update a VM after a change in the repository: git pull, then run the script again.
+If a script stops early, it stopped at the first command that failed; the last lines of its output name it, after an ERROR: line when the script itself caught the problem. Common causes are an empty setting, no internet access, and a package mirror or the Ollama download being briefly unavailable. Fix the cause and run the same command again. Both scripts are safe to re-run: they overwrite the deployed copies of the repository's files and restart the services that use them, and they leave the queues, results, logs and the crawler's progress files alone. install-worker.sh restarts both worker instances, and Ollama only when its drop-in changed. install-broker.sh restarts RabbitMQ only when rabbitmq.conf or its drop-in changed. When it does, every connection drops: the filters and the listener restart with RabbitMQ, and each worker's service restarts once and reconnects by itself within a minute. Check the workers afterwards with the Daily health check. Re-running is also how you update a VM after a change in the repository: git pull, then run the script again.
 
 To see which commit a VM was installed from, read the last lines of its install log, or compare the deployed files with the repository:
 
@@ -678,7 +680,7 @@ sudo journalctl -u crimson-filter@1.service -u crimson-filter@2.service \
 sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
 ```
 
-send.log only records errors, so an empty send.log is normal on a healthy broker. Under `logs/<YYMMDD>/`, passed_url_filter.txt records hostname matches, deduped.txt records matches suppressed by the cache, and sent.txt records publish calls that returned successfully. filter_counts.txt gets its first line 10 minutes after the filters start, and one line per filter every 10 minutes after that. Compare sent.txt with the RabbitMQ queue counts to confirm the handoff.
+send.log only records errors, so an empty send.log is normal on a healthy broker. Under `logs/<YYMMDD>/`, passed_url_filter.txt records hostname matches, deduped.txt records matches suppressed by the cache, and sent.txt records publish calls that returned successfully. filter_counts.txt gets its first line 10 minutes after the filters start, and one line per filter every 10 minutes after that; a filter also writes a shorter line when it stops (a restart or an install re-run), so no counts are lost. Compare sent.txt with the RabbitMQ queue counts to confirm the handoff.
 
 - urls has fewer than two consumers. Signs: list_queues shows 0 or 1 consumer on urls, and a filter's restart count climbs. The journal says why: missing credentials (KeyError: 'RABBITMQ_USER'), a refused login (ACCESS_REFUSED), a missing package, or a queue declared with different arguments (PRECONDITION_FAILED).
 
@@ -733,7 +735,7 @@ git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
 git -C /home/ubuntu/crimson-repo rev-parse --short HEAD
 ```
 
-Create the settings file from the template and fill in the Every VM and Workers values. RABBITMQ_USER and RABBITMQ_PASS must match the broker. BROKER_IP is the broker’s address; the live broker is `<BROKER_IP>`. The other values are for Phases 4 and 6.
+Create the settings file from the template and fill in the settings marked all and workers in Creating the settings file (the template's "Every VM" and "Workers" sections). RABBITMQ_USER and RABBITMQ_PASS must match the broker. BROKER_IP is the broker’s address; the live broker is `<BROKER_IP>`. The other values are for Phases 4 and 6.
 
 ```
 cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
@@ -1108,22 +1110,22 @@ The worker uses DNS to resolve the candidate hostname to an IPv4 address, querie
 
 #### Step 3 Give each worker SSH access to the broker
 
-The worker expects a private key at /home/ubuntu/.ssh/id_ed25519 with no passphrase, because systemd cannot type one. install-worker.sh creates it and prints the public key. The broker accepts only key logins (PasswordAuthentication no), so ssh-copy-id cannot install the first key. Add it from a machine that can already log in to the broker: copy the one-line key the script printed (or cat id_ed25519.pub) into a file there, for example worker1.pub, by pasting it or with scp. Then connect once by hand from the worker. ssh shows the broker’s host key fingerprint and asks whether to trust it; compare it with the fingerprint printed on the broker itself, and type yes only if they match. Until that first connection, BatchMode logins fail with "Host key verification failed".
+The worker expects a private key at /home/ubuntu/.ssh/id_ed25519 with no passphrase, because systemd cannot type one. install-worker.sh creates it and prints the public key. The broker accepts only key logins (PasswordAuthentication no), so ssh-copy-id cannot install the first key. Add it from a machine that can already log in to the broker. On a new deployment that is the VM administrator's machine or the broker's console, since the VM administrator sets up the first login when creating the VM; ask them to add the key, or for access. Copy the one-line key the script printed (or cat id_ed25519.pub) into a file there, for example worker1.pub, by pasting it or with scp. Then connect once by hand from the worker. ssh shows the broker’s host key fingerprint and asks whether to trust it; compare it with the fingerprint printed on the broker itself, and type yes only if they match. Until that first connection, BatchMode logins fail with "Host key verification failed".
 
 ```
+# 1. On the worker: create the key if the install script did not, and print it
+ssh-keygen -t ed25519 -f /home/ubuntu/.ssh/id_ed25519 -N ''   # only if it does not exist
+cat /home/ubuntu/.ssh/id_ed25519.pub
+# 2. On a machine that can already log in to the broker: save the printed line as worker1.pub,
+#    then append it to the broker's authorized_keys (put the broker's address in place of <BROKER_IP>)
+ssh ubuntu@<BROKER_IP> 'cat >> /home/ubuntu/.ssh/authorized_keys' < worker1.pub
+# 3. On the broker (or ask the VM administrator): the fingerprint the worker should see
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+# 4. On the worker: connect once by hand, compare the fingerprint, and type yes
 broker=$(python3 /home/ubuntu/crimson-repo/deploy/envfile.py get \
   /home/ubuntu/.crimson_env.systemd BROKER_IP)
-# On the worker, if the key does not already exist
-ssh-keygen -t ed25519 -f /home/ubuntu/.ssh/id_ed25519 -N ''
-# Print the public key, then append it to /home/ubuntu/.ssh/authorized_keys on the broker
-cat /home/ubuntu/.ssh/id_ed25519.pub
-# From a machine that can already log in to the broker (worker1.pub is an example name)
-ssh ubuntu@<BROKER_IP> 'cat >> /home/ubuntu/.ssh/authorized_keys' < worker1.pub
-# On the broker (or ask the VM administrator): the fingerprint the worker should see
-ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-# Back on the worker, connect once by hand, compare the fingerprint, and type yes
 ssh -i /home/ubuntu/.ssh/id_ed25519 ubuntu@$broker true
-# Verify that the worker can authenticate without an interactive prompt
+# 5. On the worker: check that it can log in without any prompt
 ssh -o BatchMode=yes -o IdentitiesOnly=yes \
   -i /home/ubuntu/.ssh/id_ed25519 ubuntu@$broker \
   'test -w /home/ubuntu/crimson/collected_results && command -v rsync'
@@ -1298,11 +1300,15 @@ Install the crawler service and timer, and only the timer drop-in for that worke
 cd /home/ubuntu/crimson-repo
 sudo install -m 0644 worker/systemd/crimson-crawler.service \
   worker/systemd/crimson-crawler.timer /etc/systemd/system/
-# VM 2 only, for its 08:00 UTC slot. On VM 3 use vm3-schedule.conf (11:00 UTC).
-# VM 1 installs no drop-in and keeps the base 03:00 UTC slot.
-sudo install -D -m 0644 worker/systemd/crimson-crawler.timer.d/vm2-schedule.conf \
-  /etc/systemd/system/crimson-crawler.timer.d/schedule.conf
+# The drop-in for this VM's slot, as install-worker.sh writes it: VM 2 08:00, VM 3 11:00.
+# VM 1 keeps the base 03:00 slot: skip the next three lines there and remove any old drop-in
+# with sudo rm -f /etc/systemd/system/crimson-crawler.timer.d/schedule.conf
+SLOT=08:00
+sudo mkdir -p /etc/systemd/system/crimson-crawler.timer.d
+printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* %s:00\n' "$SLOT" | \
+  sudo tee /etc/systemd/system/crimson-crawler.timer.d/schedule.conf
 sudo systemctl daemon-reload
+systemctl cat crimson-crawler.timer | grep OnCalendar
 ```
 
 For an installed unit, these commands inspect the configuration and logs.
@@ -1506,9 +1512,10 @@ Why domains were unreachable today, and why pages were rejected:
 
 ```
 cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
-cut -f4 unavailable.txt | sort | uniq -c | sort -rn
-cut -f4 html_filter_reasons.txt | sort | uniq -c | sort -rn | head -20
-cut -f4 ocr_filter_reasons.txt | sort | uniq -c | sort -rn
+# (a file that does not exist yet just means nothing was dropped at that step today)
+cut -f4 unavailable.txt 2>/dev/null | sort | uniq -c | sort -rn
+cut -f4 html_filter_reasons.txt 2>/dev/null | sort | uniq -c | sort -rn | head -20
+cut -f4 ocr_filter_reasons.txt 2>/dev/null | sort | uniq -c | sort -rn
 grep ',screenshot,' errors.txt | cut -d, -f3 | cut -d: -f1 | sort | uniq -c | sort -rn
 ```
 
@@ -1516,7 +1523,7 @@ What happened to one domain, from the first Received line to its outcome:
 
 ```
 cd /home/ubuntu/crimson/src
-grep -h 'example-domain.com' logs/*/*/worker.txt logs/*/*/unavailable.txt \
+grep -hs 'example-domain.com' logs/*/*/worker.txt logs/*/*/unavailable.txt \
   logs/*/*/html_filter_reasons.txt \
   logs/*/*/ocr_filter_reasons.txt logs/*/*/errors.txt logs/*/*/ollama_verdicts.txt \
     logs/*/*/llm_scams.txt
@@ -1626,7 +1633,7 @@ Follow one domain. Search the worker logs and the results:
 
 ```
 cd /home/ubuntu/crimson/src
-grep -rl 'example.com' logs/*/*/ results/ | head
+grep -rls 'example.com' logs/*/*/ results/ | head
 ```
 
 Free disk space. See Maintenance and data retention.
