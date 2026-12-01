@@ -129,7 +129,7 @@ if [ $OLLAMA = 1 ]; then
     if [ $OLLAMA_CHANGED = 1 ]; then sudo systemctl restart ollama; else sudo systemctl start ollama; fi
     sleep 5
     # The pull draws a progress bar; keep only its last line so the install log stays readable.
-    ollama pull "$OLLAMA_MODEL" 2>&1 | tr '\r' '\n' | tail -n 1
+    ollama pull "$OLLAMA_MODEL" 2>&1 | tr '\r' '\n' | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' | awk 'NF' | tail -n 1
     curl -fsS --max-time 120 http://localhost:11434/api/chat -d "{\"model\":\"$OLLAMA_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word ready.\"}],\"stream\":false,\"logprobs\":true,\"top_logprobs\":5}" \
         | python3 -c "import sys, json; r = json.load(sys.stdin); assert r.get('logprobs'), 'no logprobs'; print('Ollama answered:', r['message']['content'].strip()[:40])"
 fi
