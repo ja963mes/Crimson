@@ -60,8 +60,12 @@ class SeleniumScreenshot:
         chrome_options.add_argument("--window-size=1024,768")
         chrome_options.binary_location = '/usr/bin/chromium-browser'
         self.options = chrome_options
+        # The last screenshot's error, for recv.py's errors.txt (Dec 1, 2026). It used to be
+        # dropped, so screenshot failures left no trace (VM3, Nov 5-6).
+        self.last_error = ''
 
     def take_screenshot(self, url, curr_date, path, SYSNO):
+        self.last_error = ''
         # HTTPS only, matching is_domain_available() in recv.py. No http://
         # fallback.
         for scheme in ('https://',):
@@ -91,6 +95,8 @@ class SeleniumScreenshot:
             browser.find_element(By.TAG_NAME, 'body').screenshot(path + '/full_page.png')
             return True
         except Exception as e:
+            first = (str(e).strip().splitlines() or [''])[0]
+            self.last_error = f"{type(e).__name__}: {first[:200]}".replace(',', ';')
             return False
         except BaseException:
             # recv.py's WorkerTimeout: skip quit(), which waits on the hung page.

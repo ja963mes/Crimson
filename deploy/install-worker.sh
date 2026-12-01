@@ -85,7 +85,7 @@ fi
 
 say "Files -> $SRC"
 mkdir -p "$SRC/utils" "$CRAWLER"
-install -m 0644 "$REPO"/worker/recv.py "$REPO"/worker/validate.py "$SRC/"
+install -m 0644 "$REPO"/worker/recv.py "$REPO"/worker/validate.py "$REPO"/ops/funnel_report.py "$SRC/"
 install -m 0644 "$REPO"/worker/utils/keyword_utils.py "$REPO"/worker/utils/screenshot.py \
     "$REPO"/worker/utils/merged_crypto_words.txt.gz "$REPO"/worker/utils/improved_crypto_words.txt "$SRC/utils/"
 cp -r "$REPO"/worker/crawler/. "$CRAWLER/"

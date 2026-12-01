@@ -425,6 +425,30 @@ def table11_filter(clean_text):
                 and len(matches[2]) and len(matches[1]))
 
 
+def content_filter_reason(clean_text, title='', domain=''):
+    """Why content_filter() rejects a page, for the logs (Dec 1, 2026); '' if it passes.
+
+    missing_<groups>: Table 11 word groups with no match (invest, coin, context);
+    no_hyip_phrase: all three groups matched but no HYIP phrase or marker;
+    excluded:<names>: exclusion words found (content_exclusions()).
+    Until Dec 1 only the last two were logged, and only when the page passed Table 11:
+    on Nov 30, 661 of worker 1's 15,555 HTML rejections had a reason."""
+    tokens = set(re.sub(r'[^A-Za-z0-9]', '', s) for s in clean_text.split())
+    missing = []
+    if not (tokens.intersection(invest_words) or has_hyip_phrase(clean_text)):
+        missing.append('invest')
+    if not tokens.intersection(coin_words):
+        missing.append('coin')
+    if not tokens.intersection(context_words):
+        missing.append('context')
+    if missing:
+        return 'missing_' + '+'.join(missing)
+    if not (has_hyip_phrase(clean_text) or has_hyip_marker(clean_text)):
+        return 'no_hyip_phrase'
+    found = content_exclusions(clean_text, title, domain)
+    return 'excluded:' + '+'.join(found) if found else ''
+
+
 def content_filter(clean_text, title='', domain=''):
     """True if the page should go to the LLM: it passes table11_filter(), has an
     HYIP phrase or marker, and has no exclusion words.
@@ -870,6 +894,22 @@ derive_schemes = ('https://',)
 # the installed curl_cffi ships; `curl-cffi update` refreshes them.
 FETCH_IMPERSONATE = "chrome"
 
+# Why a fetch failed, for unavailable.txt (Dec 1, 2026). Until then a fetch that got no
+# response left no record at all -- on Nov 30 about 25,800 of worker 1's 35,656
+# "unreachable." domains -- and HTTP errors were logged without their status code.
+# curl_cffi raises with the libcurl error code in e.code.
+CURL_REASONS = {6: 'dns', 7: 'refused', 16: 'http2', 18: 'partial', 28: 'timeout', 35: 'tls',
+                47: 'redirects', 52: 'empty_reply', 56: 'reset', 92: 'http2'}
+
+
+def fetch_failure_reason(e):
+    try:
+        code = int(getattr(e, 'code', None))
+    except (TypeError, ValueError):
+        code = None
+    return CURL_REASONS.get(code, f'curl_{code}') if code else type(e).__name__
+
+
 def is_domain_available(url_name, curr_date):
     """Fetch the page over HTTPS only (see derive_schemes).
 
@@ -893,14 +933,19 @@ def is_domain_available(url_name, curr_date):
         return [tag['src'] for tag in script_tags]
 
     response = None
+    fetch_error = None
     for scheme in derive_schemes:
         try:
             response = curl_requests.get(scheme + url_name, timeout=10, verify=False,
                                          impersonate=FETCH_IMPERSONATE)
             break
-        except Exception:
-            continue          # TLS failure, refused, timeout -> no HTTP fallback
+        except Exception as e:
+            fetch_error = e   # TLS failure, refused, timeout -> no HTTP fallback
+            continue
+    # unavailable.txt: one line per domain, "<domain>\t<reason>", where reason is dns,
+    # refused, timeout, tls, reset, ..., http_<status>, under_20_words or parse_error.
     if response is None:
+        log(f"{url_name}\t{fetch_failure_reason(fetch_error)}", curr_date, 'unavailable.txt', 'a')
         return False
 
     try:
@@ -918,13 +963,15 @@ def is_domain_available(url_name, curr_date):
             if len(plain_text) < 20:
                 less_words_domains += 1
                 log(less_words_domains, curr_date, 'less_words_domains.txt', 'w')
+                log(f"{url_name}\tunder_20_words", curr_date, 'unavailable.txt', 'a')
                 return False
             js_libraries = extract_js_libraries(html_content)
             return (js_libraries, html_content)
         else:
-            log(f"{url_name}", curr_date, 'unavailable.txt', 'a')
+            log(f"{url_name}\thttp_{response.status_code}", curr_date, 'unavailable.txt', 'a')
             return False
-    except Exception:
+    except Exception as e:
+        log(f"{url_name}\tparse_error\t{type(e).__name__}", curr_date, 'unavailable.txt', 'a')
         return False
 
 def get_domain_creation_date(url_name, curr_date):
@@ -1037,6 +1084,8 @@ def check(url_name, curr_date):
                 curr_date, 'content_excluded_html.txt', 'a')
         log(f"Rejected [html]: {url_name} - Reason: Cleared_By_HTML_Content_Filter",
             curr_date, 'llm_rejected.txt', 'a')
+        log(f"{url_name}\t{content_filter_reason(dom_text, page_title, url_name)}",
+            curr_date, 'html_filter_reasons.txt', 'a')
         return "Rejected by HTML content filter."
 
     ensure_directory_exists(f"data/{SYSNO}/screenshots/{curr_date}")
@@ -1051,6 +1100,9 @@ def check(url_name, curr_date):
         ss = False
     log(f"{url_name},{time.time()-start}", curr_date, 'time_screenshot.txt', 'a')
     if not ss:
+        # The helper returns False on any error; it keeps the message in last_error.
+        log(f"{url_name},screenshot,{getattr(selenium_obj, 'last_error', '') or 'no error recorded'}",
+            curr_date, 'errors.txt', 'a')
         if os.path.exists(sspath): os.system(f'rm -rf {sspath}')
         return "screenshot failure."
 
@@ -1081,6 +1133,8 @@ def check(url_name, curr_date):
         if table11_filter(filter_text):
             log(f"{url_name},{'+'.join(content_exclusions(filter_text, page_title, url_name)) or 'no_hyip_phrase'}",
                 curr_date, 'content_excluded.txt', 'a')
+        log(f"{url_name}\t{content_filter_reason(filter_text, page_title, url_name)}",
+            curr_date, 'ocr_filter_reasons.txt', 'a')
         evaluation = {"is_scam": False, "confidence": 0, "reason": "Cleared_By_Content_Filter"}
 
     if evaluation.get("error"):

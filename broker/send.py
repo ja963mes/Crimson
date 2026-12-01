@@ -7,6 +7,7 @@ from datetime import datetime
 from collections import OrderedDict
 from logging.handlers import TimedRotatingFileHandler
 import time
+import random
 import utils.keyword_utils as kw_utils
 
 """
@@ -72,22 +73,51 @@ def log_domains(url_name, curr_date, filename, mode='a'):
     with open(os.path.join(log_path, filename), mode) as f:
         f.write(f'{url_name}\n')
 
+# Counts for logs/<YYMMDD>/filter_counts.txt (Dec 1, 2026). Names that fail the keyword
+# filter were never logged (all_domains_seen.txt and failed_url_filter.txt are commented
+# out: hundreds of millions of lines a day), so nothing showed how many names were checked.
+# Every 10 minutes each filter instance writes one line with its counts since the last line,
+# and 1 rejected name in REJECT_SAMPLE is kept in failed_url_filter_sample.txt.
+COUNT_INTERVAL = 600
+REJECT_SAMPLE = 10000
+counts = {'certs': 0, 'names': 0, 'passed': 0, 'deduped': 0, 'sent': 0}
+counts_since = time.time()
+
+
+def write_counts(curr_date):
+    global counts_since
+    line = ' '.join(f'{k}={v}' for k, v in counts.items())
+    log_domains(f"{datetime.now(newYorkTz).strftime('%H:%M:%S')} pid={os.getpid()} "
+                f"seconds={int(time.time() - counts_since)} {line}", curr_date, 'filter_counts.txt', 'a')
+    for k in counts:
+        counts[k] = 0
+    counts_since = time.time()
+
+
 def enqueue_domains(message, context, channel):
     if message['message_type'] != "certificate_update":
         return
     all_domains = message['data']['leaf_cert']['all_domains']
     curr_date = str(datetime.now(newYorkTz)).split(' ')[0].replace('-', '')[2:]
+    counts['certs'] += 1
+    if time.time() - counts_since >= COUNT_INTERVAL:
+        write_counts(curr_date)
     for each_domain in all_domains:
         url_name = parse_domain_name(each_domain.lower())
+        counts['names'] += 1
 #       log_domains(url_name, curr_date, 'all_domains_seen.txt', 'a')
         if not kw_utils.match_domain_name_with_keywords(url_name):
 #           log_domains(url_name, curr_date, 'failed_url_filter.txt', 'a')
+            if random.random() < 1 / REJECT_SAMPLE:
+                log_domains(url_name, curr_date, 'failed_url_filter_sample.txt', 'a')
             continue
         log_domains(url_name, curr_date, 'passed_url_filter.txt', 'a')
+        counts['passed'] += 1
 
         # Skip domains already published recently (cert reissues, wildcard subdomains)
         if already_seen(url_name):
             log_domains(url_name, curr_date, 'deduped.txt', 'a')
+            counts['deduped'] += 1
             continue
 
         # Route to the 12-hour incubation waiting room
@@ -98,6 +128,7 @@ def enqueue_domains(message, context, channel):
             properties=pika.BasicProperties(delivery_mode=pika.spec.PERSISTENT_DELIVERY_MODE)
         )
         log_domains(f" [x] Sent {url_name}", curr_date, 'sent.txt', 'a')
+        counts['sent'] += 1
 
 if __name__ == '__main__':
     # 1. Setup the authenticated connection

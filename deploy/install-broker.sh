@@ -43,7 +43,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
 say "Files -> $SRC"
 mkdir -p "$SRC/utils" "$APP/collected_results"
 install -m 0644 "$REPO"/broker/listen.py "$REPO"/broker/send.py "$REPO"/broker/test_pipeline.py \
-    "$REPO"/broker/cron.py "$SRC/"
+    "$REPO"/broker/cron.py "$REPO"/ops/funnel_report.py "$SRC/"
 install -m 0644 "$REPO"/broker/utils/keyword_utils.py "$REPO"/broker/utils/merged_crypto_words.txt.gz \
     "$SRC/utils/"
 # listen.py's built-in default; the unit and the settings file set CERTSTREAM_URL anyway.
