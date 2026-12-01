@@ -61,12 +61,23 @@ sudo install -D -m 0644 "$REPO/broker/systemd/journald.conf.d/crimson-size.conf"
 sudo systemctl restart systemd-journald
 
 say "RabbitMQ"
+# Restart RabbitMQ only when its config or drop-in changed: a restart drops every client, so the
+# filters, the listener and every worker reconnect (the workers' services restart once).
+RMQ_CHANGED=0
+cmp -s "$REPO/broker/rabbitmq/rabbitmq.conf" /etc/rabbitmq/rabbitmq.conf || RMQ_CHANGED=1
+cmp -s "$REPO/broker/systemd/rabbitmq-server.service.d/crimson-start-timeout.conf" \
+    /etc/systemd/system/rabbitmq-server.service.d/crimson-start-timeout.conf || RMQ_CHANGED=1
 sudo install -m 0644 "$REPO/broker/rabbitmq/rabbitmq.conf" /etc/rabbitmq/rabbitmq.conf
 sudo install -D -m 0644 "$REPO/broker/systemd/rabbitmq-server.service.d/crimson-start-timeout.conf" \
     /etc/systemd/system/rabbitmq-server.service.d/crimson-start-timeout.conf
 sudo systemctl daemon-reload
 sudo systemctl enable rabbitmq-server
-sudo systemctl restart rabbitmq-server
+if [ $RMQ_CHANGED = 1 ]; then
+    sudo systemctl restart rabbitmq-server
+else
+    echo "RabbitMQ config unchanged; not restarting it"
+    sudo systemctl start rabbitmq-server
+fi
 sudo rabbitmqctl await_startup --timeout 600 >/dev/null
 if sudo rabbitmqctl list_users -q | awk '{print $1}' | grep -qxF "$RABBITMQ_USER"; then
     sudo rabbitmqctl change_password "$RABBITMQ_USER" "$RABBITMQ_PASS" >/dev/null

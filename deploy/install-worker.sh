@@ -73,7 +73,7 @@ done
 say "System packages"
 sudo apt-get update -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
-    python3 python3-pip python3-tz curl rsync openssh-client git \
+    python3 python3-pip python3-tz curl rsync openssh-client git zstd \
     tesseract-ocr tesseract-ocr-eng xvfb
 if [ $BROWSER = 1 ]; then
     # On Ubuntu 22.04 these are wrappers that install the Chromium snap; recv.py and the crawler

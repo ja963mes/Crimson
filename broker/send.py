@@ -8,6 +8,7 @@ from collections import OrderedDict
 from logging.handlers import TimedRotatingFileHandler
 import time
 import random
+import signal
 import utils.keyword_utils as kw_utils
 
 """
@@ -166,7 +167,16 @@ if __name__ == '__main__':
 
     print(' [*] Filter active. Waiting for domains in urls queue. To exit press CTRL+C')
     try:
-        channel.start_consuming()
+        # systemd stops the service with SIGTERM; turn it into SystemExit so the finally below runs
+        # and the counts since the last 10-minute line are written, not lost.
+        def stop(signum, frame):
+            raise SystemExit(0)
+        signal.signal(signal.SIGTERM, stop)
+        try:
+            channel.start_consuming()
+        finally:
+            if counts['certs']:
+                write_counts(str(datetime.now(newYorkTz)).split(' ')[0].replace('-', '')[2:])
     except KeyboardInterrupt:
         print("\nShutting down filter...")
         connection.close()

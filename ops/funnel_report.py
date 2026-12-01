@@ -69,25 +69,35 @@ def top(counter, n=8, indent='      '):
 
 def broker(day):
     d = os.path.join(SRC, 'logs', day)
+    if not os.path.isdir(d):
+        sys.exit(f'No broker logs for {day} (no folder {d})')
     print(f'Broker, log day {day}')
-    sums = collections.Counter()
+    sums, times = collections.Counter(), []
     for line in lines(os.path.join(d, 'filter_counts.txt')):
+        times.append(line.split(' ', 1)[0])
         for k, v in re.findall(r'(\w+)=(\d+)', line):
             if k not in ('pid', 'seconds'):
                 sums[k] += int(v)
     if sums:
-        print(f"  certificates read by the filters   {sums['certs']:>12,}")
-        print(f"  host names checked                 {sums['names']:>12,}")
-        print(f"  failed the keyword filter          {sums['names'] - sums['passed']:>12,}"
+        # filter_counts.txt covers only the time the filters ran since their counts began (each line
+        # is a filter's counts for the 10 minutes before it), so these do not match the whole-day
+        # lists below after a filter restart.
+        print(f'  From filter_counts.txt, lines written {times[0]} to {times[-1]} (New York time):')
+        print(f"    certificates read by the filters   {sums['certs']:>12,}")
+        print(f"    host names checked                 {sums['names']:>12,}")
+        print(f"    failed the keyword filter          {sums['names'] - sums['passed']:>12,}"
               f"  (sample: logs/{day}/failed_url_filter_sample.txt)")
+        print(f"    passed / duplicates / sent         {sums['passed']:,} / {sums['deduped']:,} / {sums['sent']:,}")
     else:
-        print('  (no filter_counts.txt for this day: the counts start on December 1, 2026)')
+        print('  (no filter_counts.txt yet: each filter writes a line 10 minutes after it starts and every '
+              '10 minutes after that; the counts began on December 1, 2026)')
     passed = count_lines(os.path.join(d, 'passed_url_filter.txt'))
     deduped = count_lines(os.path.join(d, 'deduped.txt'))
     sent = count_lines(os.path.join(d, 'sent.txt'))
-    print(f'  passed the keyword filter          {passed:>12,}')
-    print(f'  dropped as recent duplicates       {deduped:>12,}')
-    print(f'  sent to incubation_queue           {sent:>12,}')
+    print('  Whole day, from the name lists:')
+    print(f'    passed the keyword filter          {passed:>12,}')
+    print(f'    dropped as recent duplicates       {deduped:>12,}')
+    print(f'    sent to incubation_queue           {sent:>12,}')
     try:
         out = subprocess.run(['sudo', '-n', 'rabbitmqctl', 'list_queues', '-q', 'name', 'messages_ready', 'consumers'],
                              capture_output=True, text=True, timeout=60).stdout
@@ -102,18 +112,22 @@ def worker(day):
     for inst_dir in sorted(glob.glob(os.path.join(SRC, 'logs', '*', day))):
         inst = inst_dir.split(os.sep)[-2]
         outcomes = collections.Counter()
-        taken = 0
+        taken = repeats = 0
         for line in lines(os.path.join(inst_dir, 'worker.txt')):
             m = message(line)
             if 'Received' in m:
                 taken += 1
+            elif m.strip().startswith('[x] Dup '):
+                repeats += 1   # taken again within the instance's last 1,000 names: skipped
             mm = re.match(r'\[x\] Done \S+ (.*)$', m.strip())
             if mm:
                 outcomes[mm.group(1)] += 1
         if not taken and not outcomes:
             continue
         print(f'Worker instance {inst}, log day {day}')
-        print(f'  domains taken from cryptoscams     {taken:>10,}   (finished: {sum(outcomes.values()):,})')
+        finished = sum(outcomes.values())
+        print(f'  domains taken from cryptoscams     {taken:>10,}   (finished: {finished:,}; skipped as repeats: '
+              f'{repeats:,}; in progress: {max(0, taken - finished - repeats):,})')
         top(outcomes, 12, '    ')
 
         unavailable = collections.Counter()

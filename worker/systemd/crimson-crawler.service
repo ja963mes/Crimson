@@ -59,18 +59,14 @@ ExecStopPost=-/bin/bash iocs_searcher.sh /home/ubuntu/crimson/src/authentication
 # Rebuild wallets.csv from iocs_results: one row per (domain, wallet) with the page's
 # label for the address, for submitting wallets with their sites.
 ExecStopPost=-/usr/bin/python3 build_wallets.py
-# ScamBusters: read this pass's hyip_evidence_*.json verdicts and wallets.csv, and report every
-# verdict-A site to the form, up to three wallets per submission. Submissions are recorded in
-# scambusters_submitted.csv so the next pass does not repeat them, and --history-dir holds the
-# hand-made hyip-submissions-batch*.csv files so sites already reported by hand are left alone.
+# ScamBusters: read this pass's hyip_evidence_*.json verdicts (the sites crawled since
+# .scambusters-crawl-start) and wallets.csv, and report every verdict-A site to the form with its
+# wallets. Submissions are recorded in scambusters_submitted.csv so the next pass does not repeat
+# them; failed posts are not recorded and are retried next pass.
 #
-# NOTE: this posts to a shared team form and a submission cannot be withdrawn, so it ships as a
-# DRY RUN -- it logs each submission it would make and sends nothing. Add --submit to this line
-# once a pass's log looks right. A wallet whose coin/network could not be read from the page is
-# never guessed at; those go to scambusters_review.csv for a check against the deposit
-# screenshot. Add --submit-all to send them regardless.
+# NOTE: --submit makes this LIVE: it posts to a shared team form, and a submission cannot be
+# withdrawn. Without --submit the script is a dry run that only logs what it would send. A wallet
+# whose coin/network could not be read from the page is never guessed at; those go to
+# scambusters_review.csv for a check against the deposit screenshot (--submit-all sends them).
 ExecStopPost=-/usr/bin/python3 submit_scambusters.py --submit --since-file .scambusters-crawl-start
-# Copy it to the broker next to the collected results, named after this host (%H).
-# rsync-path creates the folder first. "-" so an unreachable broker never fails
-# the unit, and --timeout so it can't hang the way recv.py's sync once did.
 TimeoutStopSec=1h

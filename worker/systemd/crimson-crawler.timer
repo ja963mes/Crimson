@@ -8,8 +8,8 @@ Documentation=https://github.com/ja963mes/Crimson
 # every slot sits after that boundary and inside the same UTC day:
 #
 #     crimson-1   03:00 UTC   (10pm EST the evening before)   this file, the default
-#     crimson-2   08:00 UTC   (3am EST)                       timer.d/crimson-2.conf
-#     crimson-3   11:00 UTC   (6am EST)                       timer.d/crimson-3.conf
+#     crimson-2   08:00 UTC   (3am EST)                       timer.d/vm2-schedule.conf
+#     crimson-3   11:00 UTC   (6am EST)                       timer.d/vm3-schedule.conf
 #
 # The VMs run on Etc/UTC, so these are read as UTC with no timezone suffix and no DST shift.
 #

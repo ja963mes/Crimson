@@ -329,12 +329,13 @@ SCAMBUSTERS_REPORTER=your-reporter-name
 SCAMBUSTERS_TEAM=your-team-name
 ```
 
-4. Check the file without printing the secrets. Every setting the VM's role needs should say set, and the file should be -rw------- and owned by ubuntu:
+4. Check the file without printing the secrets. Every setting the VM's role needs should say set, and the file should be -rw------- and owned by ubuntu. Settings the VM's role does not use can stay EMPTY: a broker does not need BROKER_IP, and a worker does not need CERTSTREAM_URL.
 
 ```
 awk -F= '/^[A-Z_]+=/{print $1, (length($2) ? "set" : "EMPTY")}' \
   /home/ubuntu/.crimson_env.systemd
 ls -l /home/ubuntu/.crimson_env.systemd
+# Print one value exactly as the scripts will read it, e.g. on a worker:
 python3 /home/ubuntu/crimson-repo/deploy/envfile.py get /home/ubuntu/.crimson_env.systemd \
   BROKER_IP
 ```
@@ -378,7 +379,7 @@ bash /home/ubuntu/crimson-repo/deploy/install-worker.sh \
 
 4. Each worker install prints its SSH public key. Add every key to /home/ubuntu/.ssh/authorized_keys on the broker, then connect once from each worker and check the broker’s host key (Phase 5, Step 3). Until a worker’s key is added, its confirmed results stay on the worker; the next confirmation after that copies the whole results and evidence folders.
 
-5. Check Phases 3 to 5 with the steps below. To skip the 12-hour incubation for a first test, use test_pipeline.py on the broker (Phase 3, Step 5).
+5. Check Phases 3 to 5 with the steps below. To skip the 12-hour incubation for a first test, use test_pipeline.py on the broker (Phase 3, Step 5). Its default run moves the oldest incubating names, which on a new broker are usually not live yet, so it mostly proves the queue path; send a known live domain with --domain to test the later stages.
 
 6. Commission the crawler with an authorized test site (Phase 6), then enable each VM’s crawler timer.
 
@@ -444,7 +445,7 @@ What each script does, in order, with the section that explains each step:
 
 A successful run ends with "Broker installed from <commit>" or "Worker installed from <commit>, instances: ..." and a short list of next steps. The worker's next steps include its SSH public key, which has to be added on the broker (Phase 5, Step 3), and the command that enables the crawler timer once the crawler is commissioned (Phase 6).
 
-If a script stops early, it stopped at the first command that failed; the last lines of its output name it, after an ERROR: line when the script itself caught the problem. Common causes are an empty setting, no internet access, and a package mirror or the Ollama download being briefly unavailable. Fix the cause and run the same command again. Both scripts are safe to re-run: they overwrite the deployed copies of the repository's files and restart the services that use them, and they leave the queues, results, logs and the crawler's progress files alone. Re-running is also how you update a VM after a change in the repository: git pull, then run the script again.
+If a script stops early, it stopped at the first command that failed; the last lines of its output name it, after an ERROR: line when the script itself caught the problem. Common causes are an empty setting, no internet access, and a package mirror or the Ollama download being briefly unavailable. Fix the cause and run the same command again. Both scripts are safe to re-run: they overwrite the deployed copies of the repository's files and restart the services that use them, and they leave the queues, results, logs and the crawler's progress files alone. install-broker.sh restarts RabbitMQ only when rabbitmq.conf or its drop-in changed. When it does, every connection drops: the filters and the listener restart with RabbitMQ, and each worker's service restarts once and reconnects by itself within a minute. Check the workers afterwards with the Daily health check. Re-running is also how you update a VM after a change in the repository: git pull, then run the script again.
 
 To see which commit a VM was installed from, read the last lines of its install log, or compare the deployed files with the repository:
 
@@ -484,6 +485,7 @@ Copy the broker files into the layout the units expect, fill in the CertStream a
 cd /home/ubuntu/crimson-repo
 mkdir -p /home/ubuntu/crimson/src/utils /home/ubuntu/crimson/collected_results
 install -m 0644 broker/listen.py broker/send.py broker/test_pipeline.py broker/cron.py \
+  ops/funnel_report.py \
   /home/ubuntu/crimson/src/
 install -m 0644 broker/utils/keyword_utils.py broker/utils/merged_crypto_words.txt.gz \
   /home/ubuntu/crimson/src/utils/
@@ -512,7 +514,7 @@ Cap the systemd journal at 200 MB, as on the live broker, so service logs cannot
 
 ```
 cd /home/ubuntu/crimson-repo
-sudo install -D -m 0644 broker/systemd/journald.conf.d/crimson-size.conf \n  \
+sudo install -D -m 0644 broker/systemd/journald.conf.d/crimson-size.conf \
   /etc/systemd/journald.conf.d/crimson-size.conf
 sudo systemctl restart systemd-journald
 ```
@@ -548,7 +550,7 @@ tail -n 30 sender-logs/websocket_listener.log
 sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
 ```
 
-Look for RabbitMQ Connection established followed by WebSocket connection opened in sender-logs/websocket_listener.log. Then check urls twice, a few seconds apart. With the external feed active and Phase 2 still stopped, the ready count should rise and the consumer count should be zero. That proves the listener is delivering frames to RabbitMQ. A live feed can fill the queue quickly without consumers, so stop the listener after this smoke test if you’re pausing between phases. sudo systemctl stop crimson-listener.service stops the current process and leaves the service enabled at boot. The install script starts the filters before the listener, so it skips this pause.
+Look for RabbitMQ Connection established followed by WebSocket connection opened in sender-logs/websocket_listener.log. Then check urls twice, a few seconds apart. With the external feed active and Phase 2 still stopped, the ready count should rise and the consumer count should be zero. That proves the listener is delivering frames to RabbitMQ. A live feed can fill the queue quickly without consumers, so stop the listener after this smoke test if you’re pausing between phases. sudo systemctl stop crimson-listener.service stops the current process and leaves the service enabled at boot. The install script starts the filters before the listener, so it skips this pause. After the script, expect instead: urls with 2 consumers and close to 0 ready, and incubation_queue growing.
 
 #### Step 4 Know where to look when it stalls
 
@@ -579,7 +581,7 @@ tail -n 20 /home/ubuntu/crimson/src/sender-logs/websocket_listener.log
 sudo systemctl restart crimson-listener.service
 ```
 
-The ss line should show two connections: one to port 5672 (RabbitMQ) and one to the feed's port 8080. If the feed connection never comes back after a restart, the feed itself may be down; e-mail the VM administrator.
+The ss line should show a connection to port 5672 (RabbitMQ) and one to the feed's port 8080. A pair of 127.0.0.1 lines may also appear; they are local to the listener's libraries and normal. If the feed connection never comes back after a restart, the feed itself may be down; e-mail the VM administrator.
 
 - The disk alarm. From November 27, 2026, the broker’s root filesystem was 95–97% full, leaving less free space than the 3 GB limit in rabbitmq.conf. RabbitMQ raised its disk alarm and blocked every publisher. Signs: the listener and its watchdog stayed active, but the hourly count fell to zero and urls stopped moving. The alarm was gone on November 29 after space was freed (68% used). On the live broker, the largest directories were collected_results/data and src/logs.
 
@@ -676,7 +678,7 @@ sudo journalctl -u crimson-filter@1.service -u crimson-filter@2.service \
 sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
 ```
 
-Under `logs/<YYMMDD>/`, passed_url_filter.txt records hostname matches, deduped.txt records matches suppressed by the cache, and sent.txt records publish calls that returned successfully. Compare sent.txt with the RabbitMQ queue counts to confirm the handoff.
+send.log only records errors, so an empty send.log is normal on a healthy broker. Under `logs/<YYMMDD>/`, passed_url_filter.txt records hostname matches, deduped.txt records matches suppressed by the cache, and sent.txt records publish calls that returned successfully. filter_counts.txt gets its first line 10 minutes after the filters start, and one line per filter every 10 minutes after that. Compare sent.txt with the RabbitMQ queue counts to confirm the handoff.
 
 - urls has fewer than two consumers. Signs: list_queues shows 0 or 1 consumer on urls, and a filter's restart count climbs. The journal says why: missing credentials (KeyError: 'RABBITMQ_USER'), a refused login (ACCESS_REFUSED), a missing package, or a queue declared with different arguments (PRECONDITION_FAILED).
 
@@ -725,7 +727,7 @@ Start with one Ubuntu VM with systemd, SSH access, and an ubuntu account. Run th
 
 ```
 sudo apt update
-sudo apt install -y git python3 python3-pip python3-tz curl rsync openssh-client \
+sudo apt install -y git python3 python3-pip python3-tz curl rsync openssh-client zstd \
   tesseract-ocr tesseract-ocr-eng xvfb
 git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
 git -C /home/ubuntu/crimson-repo rev-parse --short HEAD
@@ -746,7 +748,7 @@ cd /home/ubuntu/crimson-repo
 SRC=/home/ubuntu/crimson/src
 ENV=/home/ubuntu/.crimson_env.systemd
 mkdir -p $SRC/utils $SRC/authentication_crawling
-install -m 0644 worker/recv.py worker/validate.py $SRC/
+install -m 0644 worker/recv.py worker/validate.py ops/funnel_report.py $SRC/
 install -m 0644 worker/utils/keyword_utils.py worker/utils/screenshot.py \
   worker/utils/merged_crypto_words.txt.gz worker/utils/improved_crypto_words.txt \
   $SRC/utils/
@@ -826,7 +828,7 @@ sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consume
 
 Before installing Ollama or starting the worker, perform the CPU feature check in Phase 4, Step 0. Before attaching to a live queue, complete Phase 4, Step 1 and Phase 5, Steps 1 to 3, so the worker can classify pages and the broker can receive results.
 
-Set up SSH result sync before connecting the worker to a live queue. The worker uses /home/ubuntu/.ssh/id_ed25519 and connects to the broker as ubuntu. Phase 5, Step 3 creates the key and authorizes it on the broker. Test that SSH works without prompting, since systemd cannot answer an interactive prompt.
+Set up SSH result sync before connecting the worker to a live queue when you install by hand. install-worker.sh starts the workers before the key is authorized; until the key is added, confirmed results stay on the worker and are copied with the next confirmation after that. The worker uses /home/ubuntu/.ssh/id_ed25519 and connects to the broker as ubuntu. Phase 5, Step 3 creates the key and authorizes it on the broker. Test that SSH works without prompting, since systemd cannot answer an interactive prompt.
 
 ```
 # On the worker, after authorizing its public key on the broker
@@ -853,12 +855,13 @@ Start with one instance for commissioning. After it passes, use the live instanc
 
 #### Step 5 Verify collection and screening
 
-On the broker, check that cryptoscams shows a consumer. On a fresh rollout, it can stay empty until the first Phase 2 candidates finish their 12-hour incubation. For an intentional early test on a fresh deployment, src/test_pipeline.py on the broker can move up to three available candidates from incubation_queue directly to cryptoscams. It removes those messages from incubation, so use it only when you intend to bypass the delay for those candidates. Run it on the broker with the RabbitMQ credentials loaded:
+On the broker, check that cryptoscams shows a consumer. On a fresh rollout, it can stay empty until the first Phase 2 candidates finish their 12-hour incubation. For an intentional early test, src/test_pipeline.py on the broker puts names straight on cryptoscams. By default it moves the 3 oldest names from incubation_queue (--count changes how many); on a new broker these are usually sites that are not live yet, so the worker logs them as unreachable, which proves the queue path and little else. To test the later stages (screenshot, classifier, copying to the broker), send a domain you know is live and passes the content filter with --domain, which leaves incubation alone. Run it on the broker with the RabbitMQ settings loaded:
 
 ```
 cd /home/ubuntu/crimson/src
 set -a; . /home/ubuntu/.crimson_env.systemd; set +a
-/usr/bin/python3 test_pipeline.py
+/usr/bin/python3 test_pipeline.py                        # the 3 oldest incubating names
+/usr/bin/python3 test_pipeline.py --domain example.org  # one chosen domain
 ```
 
 On the worker, look under `/home/ubuntu/crimson/src/logs/<SYSNO>/<YYMMDD>/`. For worker @1, find the most recent log files with:
@@ -954,7 +957,7 @@ After the change, rerun the flag check inside Ubuntu. Then rerun the same Ollama
 
 #### Step 1 Install and verify Ollama
 
-Run these commands on each worker VM as ubuntu. The current worker calls llama3.2:3b at http://localhost:11434/api/chat. The install pins Ollama 0.31.1, the version on VMs 2 and 3; VM 1 has 0.30.8. The repository’s drop-in 90-prompt-cache.conf, on all three live workers, sets LLAMA_ARG_CACHE_RAM=512.
+Run these commands on each worker VM as ubuntu. The current worker calls llama3.2:3b at http://localhost:11434/api/chat. The install pins Ollama 0.31.1, the version on VMs 2 and 3; VM 1 has 0.30.8. The repository’s drop-in 90-prompt-cache.conf, on all three live workers, sets LLAMA_ARG_CACHE_RAM=512. Ollama's installer needs the zstd package (installed in Phase 3, Step 1); without it the installer stops with "This version requires zstd for extraction".
 
 ```
 curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=0.31.1 sh
@@ -1105,7 +1108,7 @@ The worker uses DNS to resolve the candidate hostname to an IPv4 address, querie
 
 #### Step 3 Give each worker SSH access to the broker
 
-The worker expects a private key at /home/ubuntu/.ssh/id_ed25519 with no passphrase, because systemd cannot type one. install-worker.sh creates it and prints the public key. The broker accepts only key logins (PasswordAuthentication no), so ssh-copy-id cannot install the first key. Add it from a machine that can already log in to the broker, then connect once by hand and check the broker’s host fingerprint.
+The worker expects a private key at /home/ubuntu/.ssh/id_ed25519 with no passphrase, because systemd cannot type one. install-worker.sh creates it and prints the public key. The broker accepts only key logins (PasswordAuthentication no), so ssh-copy-id cannot install the first key. Add it from a machine that can already log in to the broker: copy the one-line key the script printed (or cat id_ed25519.pub) into a file there, for example worker1.pub, by pasting it or with scp. Then connect once by hand from the worker. ssh shows the broker’s host key fingerprint and asks whether to trust it; compare it with the fingerprint printed on the broker itself, and type yes only if they match. Until that first connection, BatchMode logins fail with "Host key verification failed".
 
 ```
 broker=$(python3 /home/ubuntu/crimson-repo/deploy/envfile.py get \
@@ -1116,7 +1119,9 @@ ssh-keygen -t ed25519 -f /home/ubuntu/.ssh/id_ed25519 -N ''
 cat /home/ubuntu/.ssh/id_ed25519.pub
 # From a machine that can already log in to the broker (worker1.pub is an example name)
 ssh ubuntu@<BROKER_IP> 'cat >> /home/ubuntu/.ssh/authorized_keys' < worker1.pub
-# Back on the worker, connect once by hand and check the broker's host key fingerprint
+# On the broker (or ask the VM administrator): the fingerprint the worker should see
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+# Back on the worker, connect once by hand, compare the fingerprint, and type yes
 ssh -i /home/ubuntu/.ssh/id_ed25519 ubuntu@$broker true
 # Verify that the worker can authenticate without an interactive prompt
 ssh -o BatchMode=yes -o IdentitiesOnly=yes \
@@ -1304,7 +1309,7 @@ For an installed unit, these commands inspect the configuration and logs.
 
 ```
 systemctl cat crimson-crawler.service crimson-crawler.timer
-systemctl list-timers --all crimson-crawler.timer
+systemctl list-timers --all crimson-crawler.timer   # "0 timers listed" until the timer is enabled
 sudo journalctl -u crimson-crawler.service -n 100 --no-pager
 tail -n 50 /home/ubuntu/crimson/src/authentication_crawling/logs/logfile.log
 ```
@@ -1396,11 +1401,11 @@ df -h /
 tail -n 3 /home/ubuntu/crimson/src/hourly_reports/hourly_report.log
 ```
 
-- crimson-listener, crimson-filter@1, crimson-filter@2 and rabbitmq-server are active and running. crimson-listener-health.service shows inactive between its one-minute runs, which is normal.
+- crimson-listener, crimson-filter@1, crimson-filter@2 and rabbitmq-server are active and running. crimson-listener-health.timer is active and waiting; its service only runs for a moment each minute, so it is usually not listed.
 - urls has 2 consumers and stays near zero. cryptoscams has 6 consumers, one per worker instance, and usually sits at its cap of 1,000,000.
 - No alarms are reported.
 - The disk has at least 6 GB free. RabbitMQ blocks all publishing below 3 GB free.
-- The hourly report shows about 6.3 million messages an hour. A count near zero means the feed or the listener has stopped.
+- The hourly report shows about 6.3 million messages an hour. A count near zero means the feed or the listener has stopped. The first line appears an hour after the listener starts, so an empty report during the first hour is normal.
 
 On each worker:
 
@@ -1417,7 +1422,7 @@ sudo journalctl -u crimson-crawler.service --since yesterday --no-pager | tail -
 ```
 
 - Both crimson-worker instances and ollama are active and running.
-- The crawler timer shows its next run at that VM's slot, and the last pass finished with "Crawl pass finished: 33 site(s) crawled".
+- The crawler timer shows its next run at that VM's slot (on a VM whose crawler is not enabled yet it lists 0 timers; systemctl cat crimson-crawler.timer shows the slot), and the last pass finished with "Crawl pass finished: 33 site(s) crawled".
 - The counts grow through the day. With cryptoscams full, each instance checks about 70,000 domains and confirms about 70 to 110 sites a day. The log folders are named by New York date.
 - The disk is below 85%.
 
@@ -1536,7 +1541,7 @@ else:
     print('text bytes:', len(text.encode()), '| title:', title)
     print('HTML filter:', recv.content_filter_reason(text, title, domain) or 'passes')
 PY
-rm -r logs/debug
+rm -rf logs/debug
 ```
 
 Take the screenshot by hand to see what the browser sees:
@@ -1615,7 +1620,7 @@ Change a secret. Edit the settings file on every VM that uses the value, then:
 
 Run a crawler pass now. sudo systemctl start crimson-crawler.service runs a full pass, including the Scam Busters submission, and uses that day's Mailinator budget. For a single test site, use the --url option (Phase 6, Step 4).
 
-Skip the 12-hour incubation for a test. Run test_pipeline.py on the broker (Phase 3, Step 5).
+Skip the 12-hour incubation for a test. Run test_pipeline.py on the broker, with --domain for a chosen domain (Phase 3, Step 5).
 
 Follow one domain. Search the worker logs and the results:
 
@@ -1807,7 +1812,7 @@ Folder dates are New York dates (`<YYMMDD>`). Times inside recv.py's logs are a 
 | crimson/src/logs/`<YYMMDD>`/passed_url_filter.txt, deduped.txt, sent.txt | Broker | Names that matched, were dropped as recent duplicates, and were sent to incubation |
 | /var/log/rabbitmq/ | Broker | RabbitMQ's own log: connections, heartbeat drops, alarms |
 | crimson/collected_results/results/`<SYSNO>`/, data/`<SYSNO>`/check/ | Broker | Every worker's results and evidence |
-| crimson/src/logs/`<SYSNO>`/`<YYMMDD>`/worker.txt | Workers | One Received and one Done line per domain, with the outcome |
+| crimson/src/logs/`<SYSNO>`/`<YYMMDD>`/worker.txt | Workers | One Received and one Done line per domain, with the outcome. A domain the instance took within its last 1,000 names gets a "[x] Dup" line instead of a Done line and is skipped. |
 | errors.txt, needs_retry.txt, exit.txt | Workers | Errors, pages to look at again, why recv.py stopped |
 | short_html_text.txt, short_ocr_text.txt, content_excluded_html.txt, content_excluded.txt | Workers | Pages dropped by screening, and why |
 | ollama_verdicts.txt, ollama_escalations.txt, openai_usage.txt | Workers | Every local verdict, the pages sent to OpenAI, and OpenAI's token use |
