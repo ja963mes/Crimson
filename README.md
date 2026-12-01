@@ -2,7 +2,7 @@
 
 Crimson finds cryptocurrency investment scam websites (HYIPs: sites that promise high daily returns on crypto deposits) soon after they get a TLS certificate, collects the wallet addresses they use to take deposits, and reports both to Scam Busters. It is based on the WWW '25 paper *"The Poorest Man in Babylon: A Longitudinal Study of Cryptocurrency Investment Scams"* (Muzammil et al.), code at [pragseclab/Crimson](https://github.com/pragseclab/Crimson).
 
-This repository holds everything needed to rebuild Crimson from nothing on new VMs: the code, the systemd units, the server configuration, pinned Python dependencies, install scripts, and the setup and operations guide, [docs/project-overview.md](docs/project-overview.md).
+This repository holds everything needed to rebuild Crimson from nothing on new VMs: the code, the systemd units, the server configuration, pinned Python dependencies, install scripts, and the setup and operations guide, [docs/project-overview.md](docs/project-overview.md). The guide also covers daily checks, maintenance, backups, an incident playbook, and who to contact.
 
 ## How it works
 
@@ -56,7 +56,10 @@ deploy/
   crimson.env.example         every setting and secret a VM needs (copy to ~/.crimson_env.systemd)
   envfile.py                  reads that file and fills the placeholders below into the code
 docs/
-  project-overview.md         setup and operations guide: every phase, how to check it, troubleshooting
+  project-overview.md         the guide: setup, operations, incident playbook, reference (master copy)
+  architecture.png, diagram.py  the pipeline diagram and the script that draws it
+  build_word.py               builds the private Word copy of the guide from a private values file
+  word-template.docx          the Word copy's styles
 tools/                        research and test tools that do not run on the VMs
 ```
 

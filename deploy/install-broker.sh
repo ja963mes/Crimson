@@ -55,6 +55,11 @@ say "Python packages"
 assert k.match_domain_name_with_keywords('globalcrypto.com') and not k.match_domain_name_with_keywords('x.sadbirds.aws.dev')
 print('keyword filter OK')" )
 
+say "systemd journal cap (200 MB)"
+sudo install -D -m 0644 "$REPO/broker/systemd/journald.conf.d/crimson-size.conf" \
+    /etc/systemd/journald.conf.d/crimson-size.conf
+sudo systemctl restart systemd-journald
+
 say "RabbitMQ"
 sudo install -m 0644 "$REPO/broker/rabbitmq/rabbitmq.conf" /etc/rabbitmq/rabbitmq.conf
 sudo install -D -m 0644 "$REPO/broker/systemd/rabbitmq-server.service.d/crimson-start-timeout.conf" \

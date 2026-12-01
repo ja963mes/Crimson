@@ -47,3 +47,11 @@ venv/
 .crimson_env*
 *.pem
 *.key
+
+# The Word copy of docs/project-overview.md is built from a private values file kept outside
+# the repository (see docs/build_word.py). Never commit one, nor a built Word copy.
+*private values*
+*private-values*
+docs/*.docx
+!docs/word-template.docx
+!docs/architecture.png
