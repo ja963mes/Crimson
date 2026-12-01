@@ -64,6 +64,8 @@ These rules came out of running Crimson in 2026. Keep to them unless the supervi
 
 ### Key decisions
 
+How Crimson differs from the original gives the measurements behind each of these.
+
 - External CertStream feed. Crimson first ran its own CertStream server on a worker VM. It moved to an external feed to free the VMs' resources.
 - 12-hour incubation. A certificate is often issued before the site has content. Waiting 12 hours gives most sites time to go live.
 - Capped queues that drop the oldest names. The feed produces far more candidates than the workers can check. The caps keep the broker's memory and disk bounded, and dropping the oldest names keeps the newest sites flowing.
@@ -72,6 +74,148 @@ These rules came out of running Crimson in 2026. Keep to them unless the supervi
 - HTTPS only, at least 300 bytes of text, and the content filter before the screenshot (November 22–23, 2026). A screenshot is the expensive step. Filtering the page's HTML first was estimated to double throughput: no page in a random sample of 338 readable pages passed the filter, while 93.5% of known HYIPs did.
 - Two recv.py copies per worker VM. With four, Ollama ran several times slower and most requests timed out (October 18–20, 2026).
 - One crawler pass per VM per day, at staggered times. The three VMs share one Mailinator account and its daily limits, and each pass is limited to 33 sites, so the passes never overlap and stay under 100 sites a day.
+
+## How Crimson differs from the original
+
+The original Crimson is the one described in the WWW '25 paper, run from January to September 2024, and the code its authors released (github.com/pragseclab/Crimson). This part describes what was changed while running Crimson from October to December 2026, why, what was measured, and what each change did to the pipeline. Section numbers (§) refer to the paper.
+
+### Summary
+
+| Stage | Original | Now |
+|---|---|---|
+| Certificate feed | Its own CertStream server, about 1 million certificates an hour (§2.1) | An external CertStream feed, about 6.3 million messages an hour |
+| Name filter | 36 URL keywords after word splitting (Table 11); about 200,000 names a day passed | The same keywords, with the word splitting and two keyword typos fixed; a 50,000-name repeat check; two filter processes; zero-yield name types skipped |
+| Queue | One central queue, 24 workers on 3 servers (§2.1.3) | A 12-hour incubation queue, then cryptoscams capped at 1,000,000 names; 6 workers on 3 VMs |
+| Page fetch | HTTP request, keep 2xx–3xx (§2.2) | curl_cffi imitating Chrome, HTTPS only |
+| Screening | Screenshot and OCR of every page, then Invest + Coin + Context words (Table 11) | At least 300 bytes of text, then a stricter content filter on the HTML before the screenshot, then screenshot, OCR, at least 300 bytes of OCR text, and the filter again |
+| Classifier | Llama3:70b, with GPT-4 for inconclusive answers; any crypto investment scam (§2.3) | llama3.2:3b on CPU, with gpt-4o-mini for uncertain answers; HYIPs only; confidence from token probabilities |
+| Crawler | Sign-up, login and deposit page per site; some wallets found by hand (§2.4) | Runs daily on each worker from its own results; SeleniumBase under Xvfb; one pass per payment option; its own HYIP/other-scam classifier |
+| Reporting | None: sites were deliberately not reported during the study (Appendix A) | Every site the crawler judges an HYIP is reported to Scam Busters with its wallets, automatically |
+| Operation | | systemd units, health checks, queue caps, logging of drop reasons |
+
+### Changes to the detection pipeline
+
+#### Completing the released code
+
+Problem: the released code did not run the pipeline the paper describes. recv.py shipped with empty Invest, Coin and Context word lists and no language-model call; the model ran offline in validate.py. There was no step that fed confirmed sites to the crawler, no automatic wallet search, and the crawler had placeholders for its Mailinator settings.
+
+What was done: the word lists were filled from Table 11, the model call was built into the worker (Phase 4), and feeder.py and the automatic iocsearcher step were added (Phase 6).
+
+#### Keyword filter fixes
+
+Problem: no domain name could match. keyword_utils.py split names into words with wordninja using a word list holding only Table 11's 101 terms. A name that could not be built entirely from those terms was split into single characters, so pensioninvestment became p, e, n, s, i, o, n and so on, and no keyword matched it. Two Table 11 terms were also misspelled: "digial" and "minder".
+
+What was done: the word list became merged_crypto_words.txt.gz, Table 11's terms followed by an English word list, so names split into real words. The typos were corrected to "digital" and "miner".
+
+Result: on October 21, 2026, the one complete day measured that month, about 3.46 million of roughly 201 million names passed (1.7%).
+
+#### Repeat check and two filters
+
+Problem: certificates are reissued and wildcard names repeat, so the same name was queued many times; and one send.py handled about 700 certificates a second against a feed of about 975.
+
+What was done: a 50,000-name cache in each filter drops names published recently, and two filter processes share the urls queue.
+
+Result: on October 21, 1.15 million of the 3.46 million matching names were dropped as repeats. On November 30, 2026, 1.39 million of 3.99 million.
+
+#### Capped queues
+
+Problem: the filters send far more names than the workers can check. Unbounded, cryptoscams grew past 1 million names and used about 1.1 GB of the broker's memory (October 17–18, 2026).
+
+What was done: cryptoscams is capped at 1,000,000 names and urls at 1 GiB, dropping the oldest when full, and all three queues keep their messages on disk (Phase 2, Step 2).
+
+Result: the broker stays within its memory and disk, and the newest names keep flowing. The cap is now the biggest single loss: 96% of the names sent on October 21 and 97% over October were dropped there, and almost nine in ten on November 30. The workers take names at random relative to their type, so what they check is a fair sample (measured November 22).
+
+#### Skipping name types that never produce an HYIP
+
+Experiment (November 22, 2026): the names sent on November 21 were compared with the 948 sites hand-labelled as HYIPs. cPanel service names (webmail, cpanel, autodiscover and others) and eight hosting platforms (such as workers.dev and ondigitalocean.com) made up about 14% of the names sent and none of the HYIPs.
+
+What was done: the keyword filter skips them.
+
+Result: on a sample of 3,000 sent names, 14.0% were dropped and none newly passed; all 948 labelled HYIPs still passed.
+
+#### Fetching like a browser, over HTTPS only
+
+Problem: the requests library's TLS fingerprint is recognised by bot protection even with a browser User-Agent, so blocked sites were filed as unreachable and never checked.
+
+What was done (October 14, 2026): pages are fetched with curl_cffi imitating Chrome. On November 22 plain-HTTP requests were removed; a site that does not answer over HTTPS is unreachable.
+
+How it was tested: 200 domains that VM1 had found unreachable on October 13 were fetched again. Seven (3.5%) that had returned HTTP 403 became readable pages, and none that had worked stopped working.
+
+#### Screenshot and OCR on every page
+
+Problem: until October 9, OCR ran only when a page had under 150 characters of HTML text, and the model judged the HTML text otherwise. That missed pitches drawn by JavaScript or shown in images, which is why the paper used OCR (§2.2).
+
+What was done (October 9, 2026): every reachable page is screenshotted and read with OCR, the filter runs on the OCR and HTML text together, and the model judges the OCR text, as in the paper.
+
+Cost: on VM2 the HTML-only path took a median 0.03 seconds per page and the OCR path 3.2 seconds.
+
+#### A stricter content filter
+
+Experiment (October 8, 2026): prompt variants were scored on 154 hand-labelled pages (67 HYIPs, 87 look-alikes). No prompt made llama3.2:3b or llama3:8b separate HYIPs from look-alikes (AUC 0.39 to 0.54); the prompts only changed how often the model said yes. Keyword markers of an HYIP (deposit limits, plan tiers, referral commissions, a percentage over a period) scored about 0.73.
+
+What was done: on top of Table 11, a page must also show an HYIP phrase or marker and none of a list of exclusion words (token presales, airdrops, parked domains, gambling and others). On November 15 four more exclusions were added: faucets, crypto loans, review-style titles, and known broker domains.
+
+Result: on the labelled pages, 44 HYIPs and 4 look-alikes reached the model; the cost was 23 of 67 HYIPs dropped by the filter, which are logged so their wording can be added. The November 15 exclusions, measured on 1,252 labelled pages, cut the look-alikes that pass from 82.0% to 69.8% while HYIPs passing fell from 89.6% to 88.3%.
+
+#### A minimum amount of text, and filtering before the screenshot
+
+Experiments (November 22, 2026):
+
+- 240 random domains were run through fetch, screenshot and OCR. 14% of the OCR'd pages gave under 100 bytes of text: login panels, directory listings, "coming soon" pages, unrendered JavaScript. HYIP pages are long: across 948 labelled HYIPs the median was 2,793 bytes of OCR text, and 5% had under 228 bytes.
+- The content filter was run on the HTML text alone. None of 338 random readable pages passed it, against 644 of 689 labelled HYIPs (93.5%). Pages read and then rejected took 63.5% of the workers' time, 10.5 seconds each, of which the fetch was 1.1 seconds.
+
+What was done (November 22–23): pages with under 300 bytes of HTML text are dropped before the screenshot, the content filter runs on the HTML first and only pages that pass are screenshotted, and pages with under 300 bytes of OCR text are dropped before the model.
+
+Result: with cryptoscams full both times, the six workers checked 84,300 domains and confirmed 96 sites on November 16, 2026, and about 430,000 domains with 508 to 593 confirmed a day on November 28–29. The HTTPS-only change and the skipped name types went live in the same two days, so the gain cannot be split between them. The cost is HYIPs whose pitch exists only in images: 31 of the 45 that failed the HTML filter had no Table 11 word in their HTML.
+
+#### The classifier: HYIPs only, a small local model, and the paper's prompt
+
+Scope (October 6, 2026): a review of the 173 sites confirmed from October 1 to 6 found 63 HYIPs, 86 other sites, 18 unclear and 6 dead; the prompt was asking for any crypto scam. Crimson now looks for HYIPs only.
+
+Model: the paper used Llama3:70b with GPT-4 for inconclusive answers, which scored 88% on 300 labelled sites (§2.3, Table 1). The VMs have no GPU, so Crimson runs llama3.2:3b on the CPU and sends uncertain answers to gpt-4o-mini.
+
+Prompt: an HYIP-only rewrite with worked examples (October 7) made the small model copy the examples: on VM2, 43 of its 50 yes answers were exactly the second example's output, including a bank, a gambling app and trading courses. Its 191 positives were removed and the prompt went back to the paper's Appendix B text, word for word, with HYIP-only additions after it. On the labelled pages that pass the filter, the paper's prompt alone confirmed 1 HYIP and sent 73 of 113 pages to OpenAI; with the additions it confirmed 38 HYIPs and 4 look-alikes and sent 16 of 101.
+
+Confidence: the models' own stated confidence was nearly always 90 to 100, so Crimson scores the probability the model gives its answer. A local answer is used at 81 or above; a page is confirmed above 80.
+
+Result: in October 2026, measured against hand labels, 67% of the local model's yes or no answers were right (849 of 1,274) and 72% of gpt-4o-mini's (270 of 375). In late November about one classified page in eight went to OpenAI.
+
+#### Two recv.py copies per worker VM
+
+Experiment (October 18–20, 2026): the workers went from one recv.py copy per VM to four. Before the change 5 of 214 Ollama requests failed; with four copies, 82 to 152 of about 225 per VM failed at the 90-second limit, and the model's generation speed fell from 7.6–9.3 to 1.0–1.3 tokens a second. The requests were not queueing; the other work on the VM (OCR, Chrome) slowed Ollama down.
+
+What was done: two copies per VM, which is how Crimson runs now.
+
+### Changes to the crawler and reporting
+
+#### A crawler that runs by itself
+
+The paper's crawler signed up, logged in and opened the deposit page, and some wallets were found by hand (§2.4). From October to November 2026 the crawler was rebuilt to run unattended:
+
+- It runs once a day on each worker, on the sites that worker confirmed (feeder.py), in staggered slots that share the Mailinator account's daily limits.
+- It drives a full Chromium with SeleniumBase on a virtual display (Xvfb), handles site alerts, simple captchas, e-mail confirmation codes, transaction PINs and profile pages that gate the deposit page, and makes one deposit pass for every payment option a site lists.
+- Changes were judged on a fixed set of 37 sites with known outcomes, not on fresh batches. On a batch of 30 sites (October 29–30), fixes took wallet captures from 7 sites to 9, crawler errors from 2 to 0, and no site got worse.
+
+#### The crawler's own HYIP judgement
+
+Research (October 31, 2026): about 127 page features were measured on 925 HYIPs and 216 other scams. The one thing that separates them is the self-service package: an HYIP lets a visitor open an account, pick a plan and deposit on the site, while the other scams hand the visitor off to a form, a phone call or another site, or sell something else.
+
+What was done: hyip_classifier.py judges each crawled site A (HYIP) or B (other scam) from what the crawler saw.
+
+Result: against 419 hand-labelled rows (November 13–14, 2026), 112 of 137 HYIPs were judged A (81.8%) and 171 of 202 other sites B (84.7%), 83.5% overall. The version before November 7 found more HYIPs (90.7%) but judged far fewer other sites correctly (66.2%).
+
+#### Reporting to Scam Busters
+
+The paper's authors did not report the sites they found. Crimson reports them: by hand in batches from October 24, 2026, and since November 18 automatically after every crawler pass, for every site the crawler judges an HYIP, with the wallets found on it. Since November 9 the crawler's verdict is trusted without waiting for a hand label.
+
+### Changes to how Crimson runs
+
+- Every part runs as a systemd service or timer and restarts by itself.
+- The listener health check (October 24) restarts the listener when it is running but cannot publish.
+- The 300-second limit per domain is enforced and a hung Chrome is killed (October 27); before, one hung page could hold every worker in turn for about 19 minutes each.
+- html2text gets a fresh parser for every page (October 16), after one unclosed tag froze a worker.
+- Chromium's leftover files are cleaned every 15 minutes, the broker's journal is capped, and RabbitMQ gets four hours to start.
+- Since December 1, 2026 every drop is logged with its reason, and ops/funnel_report.py summarises them (Investigating the pipeline).
 
 ## Architecture
 
@@ -119,11 +263,90 @@ The repository keeps the broker’s files under broker/ and the workers’ files
 
 - docs/: this guide (project-overview.md), its architecture diagram and the script that draws it, and build_word.py, which makes the private Word copy.
 
+- ops/: funnel_report.py, the per-stage report that the install scripts copy to each VM (Investigating the pipeline).
+
 - tools/: research and test tools that do not run on the VMs: the regression runner, the classifier checks, the HYIP feature research, and the LLM browser agent.
 
 Each VM’s settings live in /home/ubuntu/.crimson_env.systemd. Copy deploy/crimson.env.example there and fill in the values for that VM’s role. systemd loads the file into every Crimson service, and the install scripts use the same values to fill in the repository’s placeholders: the broker address in recv.py, the CertStream address in the listener, the Mailinator settings and sign-up passwords in crawler_script.py, and the Scam Busters form details in submit_scambusters.py.
 
 The live VMs were not built from this repository. The broker runs copied files with no Git checkout, and the workers are clones of the original pragseclab/Crimson repository at commit b040e2d with the changes made in place. The repository was rebuilt from them, so it matches what they run. Do not copy environment files, SSH keys, inbox credentials, or research results from the live VMs.
+
+### Creating the settings file
+
+Every Crimson VM keeps its settings and secrets in one file, /home/ubuntu/.crimson_env.systemd. These are Crimson's environment variables. systemd reads the file every time it starts a Crimson service and hands each line to the program as an environment variable. The install scripts read the same file to fill in the placeholders that the public repository uses in place of real addresses and passwords. A service only sees a change after it restarts.
+
+1. Log in to the VM as ubuntu and make the file from the repository's template, readable only by you:
+
+```
+cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
+chmod 600 /home/ubuntu/.crimson_env.systemd
+```
+
+2. Open it in nano:
+
+```
+nano /home/ubuntu/.crimson_env.systemd
+```
+
+Move with the arrow keys and type after the = sign of each line you need. Save with Ctrl+O, then Enter. Leave nano with Ctrl+X.
+
+3. Fill in the values for that VM's role. The broker needs the three values marked broker or all. A worker needs all the others. A value you leave empty makes the install script print a warning, and the step that needs it will not work until you fill it in and run the script again.
+
+| Setting | VMs | Where the value comes from |
+|---|---|---|
+| RABBITMQ_USER | all | A name you choose, the same on every VM. The live account is crimson. |
+| RABBITMQ_PASS | all | A password you choose, the same on every VM. openssl rand -hex 24 makes a suitable one. |
+| CERTSTREAM_URL | broker | The external feed's address, from the VM administrator, who runs it. The live feed is `ws://<CERTSTREAM_IP>:8080/`. |
+| BROKER_IP | workers | The broker's address. On the broker, hostname -I prints it. |
+| OPENAI_API_KEY | workers | An API key from the supervisors, or from the OpenAI account's API keys page. |
+| OPENAI_MODEL | workers | gpt-4o-mini unless the supervisors choose another model. |
+| MAILINATOR_DOMAIN, MAILINATOR_API_KEY | workers | The Mailinator account's Team Settings page (Phase 6, Step 3). |
+| CRAWLER_PASSWORD, CRAWLER_PASSWORD_ALT, CRAWLER_SECOND_SECRET | workers | Passwords you choose for the crawler's sign-ups. The alternative must be 8 to 12 letters and digits with an upper-case letter and a digit. The second secret must differ from the password. |
+| SCAMBUSTERS_FORM_ID | workers | The ID in the Scam Busters reporting form's link, `docs.google.com/forms/d/e/<ID>/viewform`. The supervisors have the link. |
+| SCAMBUSTERS_REPORTER, SCAMBUSTERS_TEAM | workers | The reporter and team names your reports are filed under, agreed with the supervisors and Scam Busters. |
+
+The file's rules:
+
+- One setting per line, written NAME=value, with no spaces around the = sign.
+- Comments go on their own line, starting with #. A # after a value becomes part of the value.
+- Put a value in double quotes if it contains spaces. Quotes and backslashes inside a value are not supported.
+
+A finished worker file looks like this, with made-up values:
+
+```
+RABBITMQ_USER=crimson
+RABBITMQ_PASS=4f1c9e0b7a2d6c8e3b5a9d1f0e2c4b6a8d0f1e3c5a7b9d1f
+BROKER_IP=10.0.0.4
+OPENAI_API_KEY=sk-proj-...
+OPENAI_MODEL=gpt-4o-mini
+MAILINATOR_DOMAIN=your-team.testinator.email
+MAILINATOR_API_KEY=0123456789abcdef0123456789abcdef
+CRAWLER_PASSWORD=Long-and-unusual-2026
+CRAWLER_PASSWORD_ALT=Plain2026Pw
+CRAWLER_SECOND_SECRET=Another-one-77
+SCAMBUSTERS_FORM_ID=your-form-id
+SCAMBUSTERS_REPORTER=your-reporter-name
+SCAMBUSTERS_TEAM=your-team-name
+```
+
+4. Check the file without printing the secrets. Every setting the VM's role needs should say set, and the file should be -rw------- and owned by ubuntu:
+
+```
+awk -F= '/^[A-Z_]+=/{print $1, (length($2) ? "set" : "EMPTY")}' \
+  /home/ubuntu/.crimson_env.systemd
+ls -l /home/ubuntu/.crimson_env.systemd
+python3 /home/ubuntu/crimson-repo/deploy/envfile.py get /home/ubuntu/.crimson_env.systemd \
+  BROKER_IP
+```
+
+5. After changing a value, restart the services that use it. Values that are written into the code (BROKER_IP, CERTSTREAM_URL, the Mailinator, crawler and Scam Busters values) need the install script run again first (Everyday tasks, Change a secret). To see which settings a running service actually received, without their values:
+
+```
+sudo cat /proc/$(systemctl show -p MainPID --value crimson-worker@1.service)/environ | tr \
+  '\0' '\n' | cut -d= -f1
+```
+
+Keep a copy of every VM's finished file in a password manager or other private storage. A rebuild needs them, and they must never go into the repository.
 
 ### Rebuild from scratch
 
@@ -131,7 +354,7 @@ These steps rebuild Crimson on new VMs. Each install script does the setup work 
 
 1. Provision the four VMs and the network access listed above. Check the workers’ CPU flags first (Phase 4, Step 0).
 
-2. On the broker, as ubuntu, clone the repository, create the settings file, and run the broker install script. It sets up Phases 1 and 2 and starts the listener and both filters.
+2. On the broker, as ubuntu, clone the repository, create the settings file (Creating the settings file), and run the broker install script (Installing with the scripts). It sets up Phases 1 and 2 and starts the listener and both filters.
 
 ```
 git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
@@ -141,7 +364,7 @@ nano /home/ubuntu/.crimson_env.systemd
 bash /home/ubuntu/crimson-repo/deploy/install-broker.sh
 ```
 
-3. On each worker, as ubuntu, clone the repository, create the settings file with the same RabbitMQ account and the broker’s address, and run the worker install script. Give every worker instance its own name, and give each VM its own crawler slot. The live layout is shown below. The script sets up Phases 3 to 6, starts the workers, and installs the crawler timer without enabling it.
+3. On each worker, as ubuntu, clone the repository, create the settings file with the same RabbitMQ account and the broker’s address, and run the worker install script (Installing with the scripts). Give every worker instance its own name, and give each VM its own crawler slot. The live layout is shown below. The script sets up Phases 3 to 6, starts the workers, and installs the crawler timer without enabling it.
 
 ```
 git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
@@ -162,6 +385,73 @@ bash /home/ubuntu/crimson-repo/deploy/install-worker.sh \
 7. Record the repository commit each VM was installed from. Both install scripts print it when they finish. Re-running a script updates the deployed copies and restarts the services that use them. It leaves queues, results, logs, and the crawler’s progress files alone.
 
 Rebuilt VMs start with no history. Results, logs, screenshots, and the crawler’s records are not in the repository. If you have a backup of the broker’s collected_results or of a worker’s scambusters_submitted.csv, restore them before the crawler’s first pass so sites that were already reported are not sent again.
+
+### Installing with the scripts
+
+deploy/install-broker.sh and deploy/install-worker.sh do the setup work of the phases below in one run on a fresh VM. Use them for a rebuild; use the phase sections to understand what they did, to check each part, and to repair one part by hand.
+
+Before running either script:
+
+- The VM runs Ubuntu 22.04 with systemd, and you are logged in as ubuntu, which can use sudo.
+- The VM can reach the internet: the scripts download Ubuntu packages, Python packages, and on a worker the Chromium snap, Ollama, and its 2 GB model.
+- The repository is cloned to /home/ubuntu/crimson-repo, and the settings file is filled in (Creating the settings file).
+- On a worker: the broker is already installed, and the worker can reach it on TCP 5672 and 22.
+
+Install the broker first, then each worker. Keep a copy of the output; it is the first thing to read if something goes wrong:
+
+```
+cd /home/ubuntu/crimson-repo
+git pull
+bash deploy/install-broker.sh 2>&1 | tee /home/ubuntu/install-broker.log
+```
+
+```
+cd /home/ubuntu/crimson-repo
+git pull
+bash deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00 2>&1 | tee \
+  /home/ubuntu/install-worker.log
+```
+
+| install-worker.sh option | Meaning |
+|---|---|
+| --instances "A B" | The recv.py instances to run on this VM. Each name must be unique across all VMs; it names the instance's log and result folders. The live VMs use "1 1-2", "2 2-2" and "3 3-2". Two per VM; four made Ollama time out. |
+| --crawler-time HH:MM | The VM's daily crawler slot, in UTC. Give each VM its own slot (the live VMs use 03:00, 08:00 and 11:00) so their passes never share the Mailinator account at once. |
+| --no-browser | Skip Chromium. Only for test containers, which cannot run snaps. |
+| --no-ollama | Skip Ollama and the model. Only for tests. |
+
+What each script does, in order, with the section that explains each step:
+
+| install-broker.sh | Section |
+|---|---|
+| Checks the settings file; installs RabbitMQ, Python, rsync and git | Phase 1, Step 1 |
+| Copies the broker's files to /home/ubuntu/crimson/src and fills in the CertStream address | Phase 1, Step 1 |
+| Installs the pinned Python packages and runs the keyword filter test | Phase 1, Step 1; Phase 2, Step 1 |
+| Caps the systemd journal; installs rabbitmq.conf and the start-timeout drop-in; restarts RabbitMQ | Phase 1, Step 1 |
+| Creates the RabbitMQ account and sets the queue policies | Phase 2, Step 2 |
+| Installs and starts the filters, the listener, and the listener health check | Phase 1, Steps 2–3; Phase 2, Step 3 |
+| Prints the services, the queues and the listener's log | Phase 1, Step 3 |
+
+| install-worker.sh | Section |
+|---|---|
+| Checks the settings file and the CPU flags | Phase 4, Step 0 |
+| Installs Python, Tesseract, Xvfb, rsync, git, and (unless --no-browser) the Chromium snap | Phase 3, Steps 1–2 |
+| Copies the worker's files to /home/ubuntu/crimson/src and fills in the placeholders | Phase 3, Step 1; Phase 6, Step 3 |
+| Installs the pinned Python packages and checks the imports | Phase 3, Step 1; Phase 6, Step 1 |
+| Installs Ollama 0.31.1 and its drop-in, pulls llama3.2:3b, and tests the chat endpoint (unless --no-ollama) | Phase 4, Step 1 |
+| Creates the SSH key for sending results to the broker | Phase 5, Step 3 |
+| Installs the units; starts the Chromium cleanup timer and the worker instances; installs the crawler timer for the slot but does not enable it | Phase 3, Steps 2 and 4; Phase 6, Step 5 |
+| Prints the services, the workers' journals, and the next steps | |
+
+A successful run ends with "Broker installed from <commit>" or "Worker installed from <commit>, instances: ..." and a short list of next steps. The worker's next steps include its SSH public key, which has to be added on the broker (Phase 5, Step 3), and the command that enables the crawler timer once the crawler is commissioned (Phase 6).
+
+If a script stops early, it stopped at the first command that failed; the last lines of its output name it, after an ERROR: line when the script itself caught the problem. Common causes are an empty setting, no internet access, and a package mirror or the Ollama download being briefly unavailable. Fix the cause and run the same command again. Both scripts are safe to re-run: they overwrite the deployed copies of the repository's files and restart the services that use them, and they leave the queues, results, logs and the crawler's progress files alone. Re-running is also how you update a VM after a change in the repository: git pull, then run the script again.
+
+To see which commit a VM was installed from, read the last lines of its install log, or compare the deployed files with the repository:
+
+```
+tail -n 12 /home/ubuntu/install-worker.log
+git -C /home/ubuntu/crimson-repo log -1 --format='%h %ad %s' --date=short
+```
 
 ### Phase 1 Certificate Ingestion
 
@@ -222,7 +512,8 @@ Cap the systemd journal at 200 MB, as on the live broker, so service logs cannot
 
 ```
 cd /home/ubuntu/crimson-repo
-sudo install -D -m 0644 broker/systemd/journald.conf.d/crimson-size.conf \n  /etc/systemd/journald.conf.d/crimson-size.conf
+sudo install -D -m 0644 broker/systemd/journald.conf.d/crimson-size.conf \n  \
+  /etc/systemd/journald.conf.d/crimson-size.conf
 sudo systemctl restart systemd-journald
 ```
 
@@ -261,16 +552,43 @@ Look for RabbitMQ Connection established followed by WebSocket connection opened
 
 #### Step 4 Know where to look when it stalls
 
-Service fails to start. Run sudo journalctl -u crimson-listener.service -n 50 --no-pager. Check the settings file, the effective interpreter in systemctl cat crimson-listener.service, and whether ubuntu can write under the service working directory.
+- The listener service fails to start or keeps restarting. Signs: systemctl status shows activating or failed, and the restart count climbs. Look at the last error and the settings the unit actually uses:
 
-RabbitMQ connection errors. The listener connects to RabbitMQ before opening the WebSocket. Check systemctl status rabbitmq-server and the local login.
+```
+sudo journalctl -u crimson-listener.service -n 50 --no-pager
+systemctl show crimson-listener.service -p NRestarts -p ActiveState -p ExecMainStatus
+systemctl cat crimson-listener.service
+ls -l /home/ubuntu/.crimson_env.systemd /home/ubuntu/crimson/src/listen.py
+```
 
-Disk alarm. From November 27, 2026, the broker’s root filesystem was 95–97% full, leaving less free space than the 3 GB limit in rabbitmq.conf. RabbitMQ raised its disk alarm and blocked every publisher. The listener and its watchdog stayed active, but the hourly frame count fell to zero and urls stopped moving. The alarm was gone on November 29 after space was freed (68% used). Check queue movement and RabbitMQ alarms alongside systemd status. On the live broker, the largest directories were collected_results/data and src/logs.
+- The listener cannot reach RabbitMQ. Signs: the journal or sender-logs/websocket_listener.log shows connection errors, and the listener never logs "RabbitMQ Connection established". The listener connects to RabbitMQ before it opens the feed, so check RabbitMQ first:
+
+```
+systemctl status rabbitmq-server --no-pager
+sudo rabbitmq-diagnostics -q status | head -20
+grep -iE 'error|closed|refused' \
+  /home/ubuntu/crimson/src/sender-logs/websocket_listener.log | tail -n 20
+```
+
+- The listener runs but nothing arrives from the feed. Signs: the hourly report falls toward zero and the listener has no open connection to the feed (October 24, 2026). Check both, then restart it:
+
+```
+tail -n 5 /home/ubuntu/crimson/src/hourly_reports/hourly_report.log
+sudo ss -tnp | grep "pid=$(systemctl show -p MainPID --value crimson-listener.service),"
+tail -n 20 /home/ubuntu/crimson/src/sender-logs/websocket_listener.log
+sudo systemctl restart crimson-listener.service
+```
+
+The ss line should show two connections: one to port 5672 (RabbitMQ) and one to the feed's port 8080. If the feed connection never comes back after a restart, the feed itself may be down; e-mail the VM administrator.
+
+- The disk alarm. From November 27, 2026, the broker’s root filesystem was 95–97% full, leaving less free space than the 3 GB limit in rabbitmq.conf. RabbitMQ raised its disk alarm and blocked every publisher. Signs: the listener and its watchdog stayed active, but the hourly count fell to zero and urls stopped moving. The alarm was gone on November 29 after space was freed (68% used). On the live broker, the largest directories were collected_results/data and src/logs.
 
 ```
 df -h / /var/lib/rabbitmq
 sudo rabbitmq-diagnostics -q alarms
 sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers
+sudo du -sh /home/ubuntu/crimson/* /home/ubuntu/crimson/src/* /var/lib/rabbitmq \
+  /var/log/journal 2>/dev/null | sort -h | tail
 ```
 
 ### Phase 2 Domain Filtering and Incubation
@@ -360,11 +678,36 @@ sudo rabbitmqctl list_queues name messages_ready messages_unacknowledged consume
 
 Under `logs/<YYMMDD>/`, passed_url_filter.txt records hostname matches, deduped.txt records matches suppressed by the cache, and sent.txt records publish calls that returned successfully. Compare sent.txt with the RabbitMQ queue counts to confirm the handoff.
 
-- urls has fewer than two consumers. Check the filter journal for missing credentials, RabbitMQ authentication errors, import failures, or queue declaration errors.
+- urls has fewer than two consumers. Signs: list_queues shows 0 or 1 consumer on urls, and a filter's restart count climbs. The journal says why: missing credentials (KeyError: 'RABBITMQ_USER'), a refused login (ACCESS_REFUSED), a missing package, or a queue declared with different arguments (PRECONDITION_FAILED).
 
-- urls keeps growing with both filters active. Compare queue snapshots and check whether sent.txt is advancing. A running service and an attached consumer can still be stalled. During the November 27–29 disk alarm, urls held at about 10,000 ready and 200 unacknowledged with two consumers attached, because both filters were blocked while publishing. Check sudo rabbitmq-diagnostics -q alarms first.
+```
+systemctl show crimson-filter@1.service crimson-filter@2.service -p Id -p ActiveState -p \
+  NRestarts
+sudo journalctl -u crimson-filter@1.service -u crimson-filter@2.service -n 50 --no-pager \
+  | grep -iE 'error|exception|refused|precondition'
+```
 
-- urls is draining but incubation stays empty. Check whether passed_url_filter.txt and deduped.txt are advancing. Heartbeats, keyword misses, and duplicates can all be consumed without producing a candidate.
+- urls keeps growing with both filters attached. Signs: two list_queues samples a minute apart show the ready count rising, and the newest lines of sent.txt stop advancing. A running service with an attached consumer can still be stalled. During the November 27–29 disk alarm, urls held at about 10,000 ready and 200 unacknowledged with two consumers, because both filters were blocked while publishing, and they restarted about every 30 minutes with PRECONDITION_FAILED. Check the alarm first:
+
+```
+sudo rabbitmq-diagnostics -q alarms
+sudo rabbitmqctl list_queues -q name messages_ready messages_unacknowledged consumers; \
+  sleep 60
+sudo rabbitmqctl list_queues -q name messages_ready messages_unacknowledged consumers
+d=$(TZ=America/New_York date +%y%m%d); tail -n 2 /home/ubuntu/crimson/src/logs/$d/sent.txt
+grep -c PRECONDITION_FAILED <(sudo journalctl -u 'crimson-filter@*' --since today \
+  --no-pager)
+```
+
+- urls drains but incubation_queue stays empty. Signs: sent.txt stops growing while urls is consumed. Heartbeats, names that fail the keyword filter and recent duplicates are all consumed without producing a candidate. The filters' counts show which (filter_counts.txt, written every 10 minutes since December 1, 2026):
+
+```
+d=$(TZ=America/New_York date +%y%m%d); cd /home/ubuntu/crimson/src/logs/$d
+tail -n 4 filter_counts.txt
+wc -l passed_url_filter.txt deduped.txt sent.txt
+```
+
+If names is large but passed is zero, the keyword filter has stopped matching; check that utils/merged_crypto_words.txt.gz is present and run the keyword test in Step 1.
 
 - cryptoscams stays empty during the first 12 hours. That is expected on a clean start. Phase 2’s immediate acceptance check is that qualifying hostnames reach incubation_queue. Once the first candidates age out, verify that they appear in cryptoscams.
 
@@ -529,13 +872,59 @@ Look for a Received entry followed by a Done entry for the same hostname. The de
 
 #### Troubleshoot the worker
 
-- No consumer on cryptoscams. Check the worker journal and exit.txt for connection or startup errors. Verify QUEUE_IP, the broker listener and firewall, and the credentials in .crimson_env.systemd.
+- No consumer on cryptoscams from this worker. Signs: cryptoscams shows fewer than 6 consumers, and the worker's restart count climbs or its journal shows connection errors. recv.py writes its reason for exiting to exit.txt. On the broker, the RabbitMQ log shows when and why each worker's connection closed.
 
-- A consumer is attached but nothing is received. Check the queue’s ready count and confirm that Phase 2 has released candidates from incubation.
+```
+# on the worker
+systemctl show 'crimson-worker@*' -p Id -p ActiveState -p NRestarts
+sudo journalctl -u 'crimson-worker@*' -n 30 --no-pager
+cat /home/ubuntu/crimson/src/logs/*/$(TZ=America/New_York date +%y%m%d)/exit.txt \
+  2>/dev/null | tail
+grep -n '^QUEUE_IP' /home/ubuntu/crimson/src/recv.py
+nc -zv <BROKER_IP> 5672
+# on the broker
+sudo rabbitmqctl list_connections -q user peer_host state
+sudo grep -A2 'closing AMQP connection' /var/log/rabbitmq/rabbit@*.log | tail -n 20
+```
 
-- HTML fetches work but OCR fails. Repeat the Chromium smoke test as ubuntu, verify the expected executable paths, and check tesseract --list-langs.
+After a broker outage, restart every worker instance: workers keep a dead connection and take no more work (October 12–13, 2026).
 
-- A hostname logs Received but takes a long time. Check errors.txt and needs_retry.txt in the same dated log directory. The worker has a 300-second processing timeout. A timeout can be logged for follow-up and then acknowledged, so the same message may not return to the queue automatically.
+- A consumer is attached but nothing is received. Signs: worker.txt has no new Received lines while cryptoscams shows ready messages. Compare the queue with the newest worker lines:
+
+```
+# broker
+sudo rabbitmqctl list_queues -q name messages_ready messages_unacknowledged consumers
+# worker
+tail -n 3 /home/ubuntu/crimson/src/logs/*/$(TZ=America/New_York date +%y%m%d)/worker.txt
+```
+
+If cryptoscams has no ready messages, Phase 2 has not released any yet. If it has ready messages and the worker still takes none, restart the worker.
+
+- Pages are fetched but screenshots or OCR fail. Signs: worker.txt shows "screenshot failure." or "OCR failure." for most reachable domains, and nothing is confirmed (VM3, November 5–6, 2026: every screenshot failed after a Chromium update). Since December 1, 2026 the screenshot error is in errors.txt:
+
+```
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+grep -c ' Done .*screenshot failure' worker.txt
+grep ',screenshot,' errors.txt | cut -d, -f3 | cut -d: -f1 | sort | uniq -c | sort -rn
+snap list chromium
+chromium-browser --headless=new --no-sandbox --disable-gpu --screenshot=$HOME/t.png \
+  https://example.com
+tesseract --list-langs
+```
+
+If the headless test fails after a Chromium update, run sudo /usr/lib/snapd/snap-discard-ns chromium and test again (see the Incident playbook).
+
+- A domain logs Received but takes a long time. Signs: the gap between a Received line and its Done line is minutes, and RabbitMQ drops the worker for missed heartbeats. The worker gives each domain 300 seconds, then logs a Worker_Timeout and moves on; the timed-out domain is acknowledged and does not return to the queue.
+
+```
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+grep Worker_Timeout needs_retry.txt | tail
+sort -t, -k2 -nr time_screenshot.txt | head      # slowest screenshots, in seconds
+sort -t, -k2 -nr time_availability.txt | head    # slowest fetches
+ps -eo pid,ppid,etimes,pcpu,rss,comm | awk '$2==1 && $6 ~ /chrom/'   # Chrome left running
+```
+
+A Chrome process with parent PID 1 at high CPU is a leftover browser; see the Incident playbook to stop its scope.
 
 Phase 3 is ready when the worker consumes a hostname from cryptoscams, records a completed screening outcome, and can run the screenshot and OCR path when the page needs it. A confirmed scam result is unnecessary for verifying this phase.
 
@@ -643,13 +1032,46 @@ Follow the same hostname through the dated logs. ollama_verdicts.txt shows that 
 
 #### Step 5 Troubleshoot classification
 
-- The worker processes hostnames but no Ollama verdicts appear. Check the Phase 3 screening logs. Only pages that pass the content filter reach either model.
+- The worker processes domains but no Ollama verdicts appear. Signs: ollama_verdicts.txt is empty or not growing while worker.txt grows. Only pages that pass both content filters reach a model, so first see where pages stop (Investigating the pipeline has more):
 
-- Ollama is unavailable or nearly every case escalates. Run sudo journalctl -u ollama -n 50 --no-pager, verify the exact model name with ollama list, and repeat the local API test. Then check ollama_verdicts.txt for the actual scores and reasons.
+```
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+grep ' Done ' worker.txt | sed -E 's/.* Done [^ ]+ //' | sort | uniq -c | sort -rn
+wc -l ollama_verdicts.txt
+```
 
-- Escalations appear but OpenAI calls fail. Check errors.txt and needs_retry.txt for the affected hostname. Verify the settings file, outbound HTTPS access, and model access. Restart the worker after changing the key or model.
+- Ollama is unavailable, or nearly every page escalates. Signs: errors.txt shows "Ollama connection error" or "escalating to OpenAI", and ollama_escalations.txt grows almost as fast as ollama_verdicts.txt. From October 18 to 20, 2026 the requests failed at the 90-second limit because four recv.py copies per VM made Ollama several times slower; Ollama's journal showed the slow requests.
 
-- A hostname lands in needs_retry.txt. Treat that entry as a follow-up item. The worker can acknowledge the queue message after recording the outcome, so the log entry alone does not put the hostname back on the queue.
+```
+systemctl status ollama --no-pager
+ollama list; ollama ps
+# status and time per request
+sudo journalctl -u ollama --since "-1 hour" --no-pager | grep GIN | tail -n 20
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+grep -c 'Ollama' errors.txt; wc -l ollama_verdicts.txt ollama_escalations.txt
+# answers and scores
+cut -f3 ollama_verdicts.txt | cut -d, -f3,4 | sort | uniq -c | sort -rn | head
+```
+
+Then repeat the local API test in Step 1 and check the number of recv.py copies (two per VM).
+
+- Escalations appear but OpenAI calls fail. Signs: errors.txt shows "OpenAI API Error" or "OpenAI refusal", and the pages land in needs_retry.txt. The error type says which: AuthenticationError is the key, NotFoundError the model name, RateLimitError the account's limit or credit, APIConnectionError the network.
+
+```
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+grep 'OpenAI' errors.txt | cut -d, -f2,3 | sort | uniq -c | sort -rn
+tail -n 5 openai_usage.txt
+curl -sS -o /dev/null -w '%{http_code}\n' https://api.openai.com/v1/models
+```
+
+The curl line should print 401 (reachable, no key sent). After changing the key or model in the settings file, restart the worker instances.
+
+- A domain lands in needs_retry.txt. Treat it as a follow-up item: the worker has already acknowledged the queue message, so the log entry alone does not put the domain back on the queue. The second column says why (an API error, Worker_Timeout, or flagged_but_unreadable).
+
+```
+cut -f3- /home/ubuntu/crimson/src/logs/*/$(TZ=America/New_York date \
+  +%y%m%d)/needs_retry.txt | cut -f2 | sort | uniq -c
+```
 
 Phase 4 is ready when a screened page produces a local verdict and an escalated page completes through the OpenAI fallback. A confirmed scam is unnecessary to verify either path.
 
@@ -735,13 +1157,49 @@ The worker runs two transfers after each confirmation, one for the result direct
 
 #### Troubleshoot enrichment and storage
 
-- A result exists locally but is missing on the broker. Check rsync-failure.txt under `/home/ubuntu/crimson/src/logs/<SYSNO>/<YYMMDD>/` and the worker’s systemd journal. Repeat the SSH and transfer checks. Look for permissions, an unsupported --mkpath option, or a full destination filesystem.
+- A result exists on the worker but not on the broker. Signs: the domain is in the worker's results.log and llm_scams.txt but not in the broker's collected_results, and rsync-failure.txt appears in the worker's dated log folder. Since mid-October 2026 every copy has also printed "REMOTE HOST IDENTIFICATION HAS CHANGED" in the worker's journal; that warning alone does not stop the copy.
 
-- The result is present but the evidence directory is missing. Check the worker’s local `data/<SYSNO>/check/` path first, then check the journal for the second transfer. The two transfers can succeed or fail independently.
+```
+# on the worker
+cd /home/ubuntu/crimson/src
+cat logs/*/$(TZ=America/New_York date +%y%m%d)/rsync-failure.txt 2>/dev/null | tail
+sudo journalctl -u 'crimson-worker@*' --since today --no-pager | grep -iE \
+  'rsync|ssh|denied|mkpath' | tail
+broker=$(grep -oP "^QUEUE_IP = '\K[^']+" recv.py)
+ssh -i /home/ubuntu/.ssh/id_ed25519 -o BatchMode=yes ubuntu@$broker \
+  'df -h /; test -w /home/ubuntu/crimson/collected_results && echo writable'
+# on the broker
+ls -lt /home/ubuntu/crimson/collected_results/results/1/ | head -3
+```
 
-- WHOIS, IP, or IOC fields are missing. Check the same dated errors.txt. The current worker can save a result with NotFound for the creation date or null for a failed IP or IOC lookup. An empty IOC object can also mean the extractor found no matching indicators.
+- The result arrived but the evidence folder did not. The two copies (results, then the screenshot folder) succeed or fail independently. Check the worker's local folder first, then the broker's:
 
-- A sync failed and there are no new confirmations. The worker logs the failure and can still acknowledge the original queue item. A later confirmation syncs the whole result and evidence directories again, which can catch up the missed files. If you need them sooner, repeat the two rsync transfers from the worker’s existing directories.
+```
+# worker
+ls /home/ubuntu/crimson/src/data/1/check/$(TZ=America/New_York date +%y%m%d)/ | head
+ls /home/ubuntu/crimson/collected_results/data/1/check/$(TZ=America/New_York date \
+  +%y%m%d)/ | head   # broker
+```
+
+- WHOIS, IP or IOC fields are missing. Signs: the result's creation_date is NotFound, or ip_info or ioc is null. errors.txt names the step that failed. "Whois command returned no output" is common for new or unusual domains; an empty IOC object can also mean the page had no indicators.
+
+```
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+grep -oE '(get_domain_creation_date|IPAPI|getIPInfo|getioc) \(\),[^,]{0,60}' errors.txt | \
+  sort | uniq -c | sort -rn | head
+```
+
+- A copy failed and no new site has been confirmed since. The next confirmation copies the whole results and evidence folders again, which catches up the missed files. To catch up now, run the same two copies by hand from the worker:
+
+```
+cd /home/ubuntu/crimson/src
+broker=$(grep -oP "^QUEUE_IP = '\K[^']+" recv.py)
+for d in results/1/ data/1/check/; do
+  rsync -avz --mkpath --timeout=60 -e \
+    'ssh -i /home/ubuntu/.ssh/id_ed25519 -o ConnectTimeout=20' \
+    /home/ubuntu/crimson/src/$d ubuntu@$broker:/home/ubuntu/crimson/collected_results/$d
+done
+```
 
 Live verification. The broker had both results and data directories for all six active worker IDs. Older worker IDs were also present from previous runs. Commission a new worker by matching a single confirmed hostname and date in the local result record, local evidence directory, and both broker copies.
 
@@ -851,13 +1309,67 @@ sudo journalctl -u crimson-crawler.service -n 100 --no-pager
 tail -n 50 /home/ubuntu/crimson/src/authentication_crawling/logs/logfile.log
 ```
 
-- The feeder finds no domains. Check the local Phase 5 results on that worker and the feeder’s deduplication state. A result on the broker may belong to a different worker.
+- The feeder finds no domains. Signs: the pass logs "no new confirmed-scam domains to add" and urls.txt does not grow. The feeder reads only this worker's results; a site on the broker may belong to another worker.
 
-- The browser fails to start. Check Xvfb, the Chromium binary, and SeleniumBase imports as ubuntu. If the shell test works but systemd fails, compare the interpreter and PATH in the effective service.
+```
+cd /home/ubuntu/crimson/src/authentication_crawling
+ls -lt /home/ubuntu/crimson/src/results/*/ | head
+/usr/bin/python3 feeder.py --results '/home/ubuntu/crimson/src/results/*/results.log.*' \
+  --dry-run
+wc -l urls.txt fed_domains.txt crawled_urls.txt
+```
 
-- Screenshots exist but the wallet CSV is empty. Verify that the crawler also saved HTML, review iocs_results and iocs_timeouts.log, and check whether the test page actually contains an indicator.
+If urls.txt is long but the pass crawls nothing, the checkpoint in crawled_urls.txt may point at a URL that is no longer in urls.txt (November 18, 2026). Move crawled_urls.txt aside and the next pass starts from the top.
 
-- The local wallet CSV exists but the broker copy is missing. The crawler units do not export wallets.csv to the broker. They leave it on each worker for local post-processing and reporting. Older copies still exist on the live broker from an earlier setup.
+- The browser fails to start. Signs: the pass ends at once, and logs/logfile.log or the journal shows a SeleniumBase, Xvfb or Chromium error. Run the same checks as ubuntu; if they work by hand but not under systemd, compare the interpreter and PATH in the unit.
+
+```
+sudo journalctl -u crimson-crawler.service -n 60 --no-pager | grep -iE \
+  'error|exception|xvfb|chrom' | tail
+/usr/bin/python3 -c 'from seleniumbase import Driver; from sbvirtualdisplay import Display'
+command -v Xvfb; /usr/bin/chromium-browser --version
+systemctl show crimson-crawler.service -p Environment -p ExecStart
+```
+
+- The pass ends in a timeout. Signs: systemctl shows Result=timeout. On VM1, November 20–22, 2026, iocs_searcher.sh spent the unit's whole stop timeout on one 11 MB page. Check which step ran out of time:
+
+```
+systemctl show crimson-crawler.service -p Result -p ExecMainStartTimestamp -p \
+  ExecMainExitTimestamp
+sudo journalctl -u crimson-crawler.service --since today --no-pager | grep -E \
+  'Crawl pass finished|iocs|submitted|Timeout' | tail
+tail -n 5 /home/ubuntu/crimson/src/authentication_crawling/iocs_timeouts.log
+```
+
+- Sites are visited but no account is created or confirmed. Signs: hyip_evidence files show sign-up forms but the log shows no login, or the log shows the Mailinator budget reached. Count the outcomes and check the day's Mailinator use:
+
+```
+cd /home/ubuntu/crimson/src/authentication_crawling
+grep -oE 'HYIP verdict: [A-Za-z]+' logs/logfile.log | sort | uniq -c
+grep -iE 'mailinator|budget' logs/logfile.log | tail -n 10
+cat mailinator_usage.json
+```
+
+- Screenshots exist but wallets.csv is empty. Signs: the crawler saved pages but iocs_results has no addresses. Check that HTML was saved, which pages were searched, and whether any page timed out:
+
+```
+cd /home/ubuntu/crimson/src/authentication_crawling
+ls -d https_* | wc -l; tail -n 5 iocs_results.log; cat iocs_timeouts.log 2>/dev/null | \
+  tail -n 5
+grep -c . wallets.csv
+```
+
+- wallets.csv is on the worker but not on the broker. That is expected: the crawler units leave wallets.csv on each worker for its own reporting. Older copies on the live broker are from an earlier setup.
+
+- Reports are not reaching Scam Busters. Signs: scambusters_submitted.csv stops growing after passes that found verdict-A sites. Failed posts are not recorded and are retried next pass; wallets whose coin could not be read wait in scambusters_review.csv.
+
+```
+cd /home/ubuntu/crimson/src/authentication_crawling
+sudo journalctl -u crimson-crawler.service --since "-2 days" --no-pager | grep -iE \
+  'submitted|failed|skip' | tail
+tail -n 3 scambusters_submitted.csv; wc -l scambusters_review.csv
+/usr/bin/python3 submit_scambusters.py --dry-run | tail -n 20
+```
 
 Phase 6 passes commissioning when the feeder discovers the expected Phase 5 records, an authorized test produces authenticated evidence, and the saved HTML yields the expected wallet output in a reporting dry run.
 
@@ -909,13 +1421,171 @@ sudo journalctl -u crimson-crawler.service --since yesterday --no-pager | tail -
 - The counts grow through the day. With cryptoscams full, each instance checks about 70,000 domains and confirms about 70 to 110 sites a day. The log folders are named by New York date.
 - The disk is below 85%.
 
+### Investigating the pipeline
+
+Most domains never become a report, and that is by design: each stage drops most of what reaches it. This section shows how to see how many domains each stage dropped, why, and what happened to one particular domain. The commands only read files.
+
+#### The funnel report
+
+ops/funnel_report.py prints a day's counts for every stage on the VM it runs on, with the most common reasons for each drop. It is installed as /home/ubuntu/crimson/src/funnel_report.py.
+
+```
+python3 /home/ubuntu/crimson/src/funnel_report.py            # today, New York date
+python3 /home/ubuntu/crimson/src/funnel_report.py 261201     # another log day
+```
+
+On the broker it shows the names the filters checked, matched, dropped as recent duplicates, and sent to incubation, and the queues as they are now. On a worker it shows, for each recv.py instance, every outcome with its count, and then the reasons behind the unreachable domains, the content-filter rejections and the screenshot failures, followed by the classifier's verdicts. To see the whole pipeline, run it on all four VMs for the same day.
+
+#### What is logged at each stage
+
+Until December 1, 2026 most drops left no reason. That day's change added the reasons below. For earlier days, the funnel report counts those drops as "not recorded".
+
+| Stage | Where it is recorded | What the record says |
+|---|---|---|
+| Feed | broker: src/hourly_reports/hourly_report.log | Messages received each hour |
+| Keyword filter | broker: logs/`<YYMMDD>`/filter_counts.txt | Every 10 minutes, per filter: certificates, names checked, passed, duplicates, sent (new December 1) |
+| | broker: logs/`<YYMMDD>`/failed_url_filter_sample.txt | 1 in 10,000 of the names that failed (new December 1) |
+| | broker: passed_url_filter.txt, deduped.txt, sent.txt | Every name that matched, was a recent duplicate, or was sent |
+| Queue cap | nowhere, per name | Estimate it as described below |
+| Fetch | worker: unavailable.txt | Every unreachable domain with its reason: dns, refused, timeout, tls, reset, empty_reply, http_<status>, under_20_words, parse_error (reasons new December 1) |
+| | worker: short_html_text.txt | Domains with under 300 bytes of page text, with their size |
+| HTML content filter | worker: html_filter_reasons.txt | Every rejection with its reason: missing_<word groups>, no_hyip_phrase, or excluded:<words> (new December 1) |
+| Screenshot | worker: errors.txt, lines with ,screenshot, | The browser's error for every failed screenshot (new December 1) |
+| OCR | worker: short_ocr_text.txt, errors.txt | Under 300 bytes of OCR text, with its size; OCR errors |
+| Filter after OCR | worker: ocr_filter_reasons.txt | Same reasons as the HTML filter (new December 1) |
+| Classifier | worker: ollama_verdicts.txt, ollama_escalations.txt, openai_usage.txt, llm_scams.txt, llm_rejected.txt, needs_retry.txt | Every verdict, escalation, confirmation and rejection |
+| Enrichment and copy | worker: errors.txt, rsync-failure.txt | Failed WHOIS, IP and IOC lookups; failed copies |
+| Crawler | worker: authentication_crawling/logs/logfile.log, hyip_evidence_`<domain>`.json | Every step on every site, and the verdict with its reasons |
+
+In the worker logs each line starts with a time and the instance's screen number, separated by tabs, so in the reason files the domain is the third tab-separated field and the reason the fourth.
+
+#### Keyword filter and incubation (broker)
+
+How many names were checked, matched and sent today, and a sample of what failed:
+
+```
+cd /home/ubuntu/crimson/src/logs/$(TZ=America/New_York date +%y%m%d)
+awk '{for (i=1;i<=NF;i++) if (split($i,a,"=")==2 && a[1]!="pid" && a[1]!="seconds") s[a[1]]+=a[2]}
+     END {for (k in s) print k, s[k]}' filter_counts.txt
+shuf -n 20 failed_url_filter_sample.txt
+```
+
+Whether one name would pass the keyword filter, and why not:
+
+```
+cd /home/ubuntu/crimson/src
+python3 - crypto-yield-invest.com <<'PY'
+import sys, utils.keyword_utils as k
+print(sys.argv[1], k.match_domain_name_with_keywords(sys.argv[1]))
+PY
+grep -c 'crypto-yield-invest.com' logs/*/passed_url_filter.txt logs/*/deduped.txt \
+  logs/*/sent.txt
+```
+
+#### The queue cap
+
+cryptoscams holds at most 1,000,000 names, and the workers take far fewer than the filters send, so RabbitMQ drops the oldest names. It does not record which. Estimate the number for a day from two counts: the names sent to incubation on one day (they reach cryptoscams 12 hours later) and the names the six workers took.
+
+```
+# broker: names sent to incubation on a day
+wc -l < /home/ubuntu/crimson/src/logs/261130/sent.txt
+# each worker: names taken from cryptoscams the same day
+grep -c 'Received' /home/ubuntu/crimson/src/logs/*/261130/worker.txt
+```
+
+On November 30, 2026 the filters sent 2,596,309 names and the six instances took about 322,000, so roughly 2.3 million names, almost nine in ten, were dropped by the cap. The workers take names at random relative to their type (measured November 22), so the dropped names look like the ones checked.
+
+#### Fetch, screenshot and filters (workers)
+
+Why domains were unreachable today, and why pages were rejected:
+
+```
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+cut -f4 unavailable.txt | sort | uniq -c | sort -rn
+cut -f4 html_filter_reasons.txt | sort | uniq -c | sort -rn | head -20
+cut -f4 ocr_filter_reasons.txt | sort | uniq -c | sort -rn
+grep ',screenshot,' errors.txt | cut -d, -f3 | cut -d: -f1 | sort | uniq -c | sort -rn
+```
+
+What happened to one domain, from the first Received line to its outcome:
+
+```
+cd /home/ubuntu/crimson/src
+grep -h 'example-domain.com' logs/*/*/worker.txt logs/*/*/unavailable.txt \
+  logs/*/*/html_filter_reasons.txt \
+  logs/*/*/ocr_filter_reasons.txt logs/*/*/errors.txt logs/*/*/ollama_verdicts.txt \
+    logs/*/*/llm_scams.txt
+```
+
+Run one domain through the fetch and the HTML filter again, as the worker would. This writes its log lines to logs/debug/ instead of an instance's folder; delete that folder afterwards.
+
+```
+cd /home/ubuntu/crimson/src
+python3 - example-domain.com <<'PY'
+import sys
+domain = sys.argv[1]
+sys.argv = ['recv.py', 'debug', '1']
+import recv
+page = recv.is_domain_available(domain, 'debug')
+if not page:
+    print('unreachable:', open('logs/debug/debug/unavailable.txt').read().split()[-1])
+else:
+    html = page[1]
+    text = recv.sanitize_text(recv.extract_dom_text(html))
+    title = recv.extract_title(html)
+    print('text bytes:', len(text.encode()), '| title:', title)
+    print('HTML filter:', recv.content_filter_reason(text, title, domain) or 'passes')
+PY
+rm -r logs/debug
+```
+
+Take the screenshot by hand to see what the browser sees:
+
+```
+chromium-browser --headless=new --no-sandbox --disable-gpu --window-size=1024,768 \
+  --screenshot=$HOME/check.png https://example-domain.com
+tesseract $HOME/check.png - | head -40
+```
+
+#### Classifier (workers)
+
+What the local model answered today, how often it escalated, and what OpenAI decided:
+
+```
+cd /home/ubuntu/crimson/src/logs/1/$(TZ=America/New_York date +%y%m%d)
+cut -f3 ollama_verdicts.txt | cut -d, -f3 | sort | uniq -c
+# reasons
+cut -f3 ollama_verdicts.txt | cut -d, -f5- | sort | uniq -c | sort -rn | head
+wc -l ollama_escalations.txt openai_usage.txt llm_scams.txt
+# which model confirmed
+grep -h 'Confirmed Scam' llm_scams.txt | grep -oE '\[[^]]+\]' | sort | uniq -c
+```
+
+#### Crawler (workers)
+
+How the last passes went, site by site:
+
+```
+cd /home/ubuntu/crimson/src/authentication_crawling
+grep -E 'HYIP verdict|Crawl pass finished' logs/logfile.log | tail -n 40
+grep -oE 'HYIP verdict: [A-Za-z]+' logs/logfile.log | sort | uniq -c
+python3 -m json.tool hyip_evidence_example-domain.com.json | head -80
+```
+
+#### What is still not logged, and the plan for it
+
+- The queue cap drops names without a record. RabbitMQ can dead-letter the messages a full queue drops, so the next step is a dead-letter route from cryptoscams to a small capped "dropped" queue, read by a counter that writes a daily total and a sample. That changes the broker's queue setup and needs a planned restart, so it is left for the owners.
+- Names that fail the keyword filter are counted and sampled, not listed: listing them would be hundreds of millions of lines a day.
+- The time each stage takes is logged (time_availability.txt, time_screenshot.txt, time_OCR.txt), but not in the funnel report yet.
+- The reasons start on December 1, 2026. Earlier days can only be measured by re-fetching samples of their domains, as the October and November 2026 measurements in How Crimson differs from the original were.
+
 ### Everyday tasks
 
 Deploy a code change. Make the change in the repository first and push it. On VMs built with the install scripts, pull and re-run the script; it copies the files, fills in the placeholders, and restarts the services that use them. The live VMs were not built that way. On them, keep a backup of each file you replace, copy the new file into place, fill in its placeholders as in Phase 3, Step 1, and restart the services that run it:
 
 ```
 cd /home/ubuntu/crimson/src
-cp recv.py recv.py.bak-$(date +%F)-before-<change>
+cp recv.py recv.py.bak-$(date +%F)-before-my-change
 # copy the new recv.py into place and fill in <BROKER_IP>, then:
 sudo systemctl restart crimson-worker@1.service crimson-worker@1-2.service
 ```
@@ -1227,7 +1897,7 @@ Timeline, 2026:
 - Owners: the project owner until the handover, then the two supervisors (see Contacts and responsibilities).
 - Review: after every successful run of the project and after any change to the VMs. The owners set the schedule after the handover.
 - Rebuild test: once a semester, run the install scripts on a spare VM and follow Rebuild from scratch.
-- Last checked against the live VMs: the Architecture and phase sections on November 28–29, 2026, and the Operating and Reference sections on December 1, 2026.
+- Last checked against the live VMs: the Architecture and phase sections on November 28–29, 2026, and the Operating and Reference sections, the troubleshooting commands and Investigating the pipeline on December 1, 2026.
 - Distribution: the private Word copy goes to the supervisors. Keep a copy with the backups, so the guide survives if the VMs and the project owner's machines are lost.
 
 | Date | Change |
@@ -1236,3 +1906,4 @@ Timeline, 2026:
 | 2026-11-29 | Checked against the live VMs; corrections, typo fixes, consistent headings |
 | 2026-11-30 | Rebuild from the repository: install scripts, settings file, repository map |
 | 2026-12-01 | Contacts, working rules, operations, backups, incident playbook, reference, document control |
+| 2026-12-01 | Drop-reason logging deployed; Creating the settings file, Installing with the scripts, troubleshooting commands for every phase, Investigating the pipeline, How Crimson differs from the original |

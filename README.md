@@ -60,6 +60,8 @@ docs/
   architecture.png, diagram.py  the pipeline diagram and the script that draws it
   build_word.py               builds the private Word copy of the guide from a private values file
   word-template.docx          the Word copy's styles
+ops/
+  funnel_report.py            per-stage counts and drop reasons for a day, on any VM
 tools/                        research and test tools that do not run on the VMs
 ```
 
