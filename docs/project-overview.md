@@ -4,7 +4,7 @@ _This is the master copy of the Crimson guide. It uses placeholders for addresse
 
 Crimson was first built for a research paper written by Muhammad Muzammil, with the sole purpose of “continuously detecting cryptocurrency investment scam websites as they are created in the wild”. Since then, Crimson’s purpose has not changed very much, but its implementation and reporting structure has evolved beyond the intentions of the original research paper. Now Crimson’s modified purpose is to identify a type of cryptocurrency investment scam known as a high-yield investment program (HYIP), with the added goal of reporting these sites to Scam Busters, which is an initiative started by the nonprofit “Intelligence for Good” to reduce the impact of crypto investment scams. This is Crimson’s main purpose, and Scam Busters is the audience it serves.
 
-The original research paper utilized Crimson to study and analyze cryptocurrency investment scams, but much of Crimson’s original workflow involved a mix of automated and manual tasks. The question proposed in this experiment and project was to see if it would be possible to fully automate the entire pipeline such that it was able to identify, explore, analyze, and report any HYIP that it encounters. In answer to this question, Crimson has fully achieved automation and successfully runs its pipeline with little oversight.
+The original research paper utilized Crimson to study and analyze cryptocurrency investment scams, but much of Crimson’s original workflow involved a mix of automated and manual tasks. The question proposed in this experiment and project was to see if it would be possible to fully automate the entire pipeline such that it was able to identify, explore, analyze, and report any HYIP that it encounters. In answering this question, Crimson has fully achieved automation and successfully runs its pipeline with little oversight.
 
 Though the pipeline has been modified to answer the project’s question, the inputs that enter the pipeline remain the same. Certificate Transparency (CT) logs are the main data source that Crimson analyzes. They are public, append-only cryptographic ledgers that record TLS/SSL certificates issued by Certificate Authorities. When a certificate is logged, its host names become visible to Crimson through the CertStream server it listens to. This lets Crimson report HYIPs, potentially even before they appear in any search engine. Once a CT log entry enters Crimson’s pipeline, a series of steps and operations take place to evaluate the domain and site to see if it is a candidate for reporting. This document is being created with the intention of explaining the entire pipeline in detail such that any individual may read through this document and understand, troubleshoot, operate, and initialize the Crimson pipeline.
 
@@ -19,17 +19,17 @@ The project owner built and ran Crimson until handing it over. From the handover
 | Project owner, until the handover | <!--p:OWNER-->in the private copy<!--/p--> | Built and ran Crimson. Checked the VMs daily and reported outages. Wrote this guide. |
 | Supervisor, owner after the handover | <!--p:PROF-->in the private copy<!--/p--> | Decides whether and how Crimson continues. Owns this guide after the handover. |
 | Supervisor and VM administrator, owner after the handover | <!--p:BENNY-->in the private copy<!--/p--> | Creates and resizes the VMs, changes their CPU model, and hard-resets them from the hypervisor. Decides whether a broken VM is repaired or rebuilt. Runs the external CertStream feed. First contact for any outage. Owns this guide after the handover. |
-| Operator: whoever runs Crimson day to day | | Checks the VMs every day (see Daily health check), e-mails the VM administrator about any outage straight away, keeps this guide and the repository current. |
+| Operator: whoever runs Crimson day to day | <!--p:OWNER--><!--/p--> | Checks the VMs every day (see Daily health check), e-mails the VM administrator about any outage straight away, keeps this guide and the repository current. |
 
 | Account | Owner | Notes |
 |---|---|---|
-| GitHub repository ja963mes/Crimson | Project owner | Public. Holds the code, the install scripts, and this guide. |
+| GitHub repository ja963mes/Crimson | <!--p:OWNER-->Project owner<!--/p--> | Public. Holds the code, the install scripts, and this guide. |
 | OpenAI API key | Stony Brook University (to be confirmed with the supervisors) | The fallback classifier. |
-| Mailinator Verified Pro | Project owner | Sign-up e-mails for the crawler. The login is in the private copy. |
-| Scam Busters membership | Project owner | Joined through a sign-up form from the supervising professor, then the Scam Busters Discord. The links are in the private copy. |
-| External CertStream feed | VM administrator | E-mail the VM administrator if the feed stops. |
+| Mailinator Verified Pro | <!--p:OWNER-->Project owner<!--/p--> | Sign-up e-mails for the crawler. The login is in the private copy. |
+| Scam Busters membership | <!--p:OWNER-->Project owner<!--/p--> | Joined through a sign-up form from the supervising professor, then the Scam Busters Discord. The links are in the private copy. |
+| External CertStream feed | <!--p:BENNY-->VM administrator<!--/p--> | E-mail the VM administrator if the feed stops. |
 
-Access to the VMs is by SSH key only; the VMs refuse password logins. To give a new operator access, the operator creates a key and sends the public key to the VM administrator, who adds it to /home/ubuntu/.ssh/authorized_keys on each VM. On the broker today, authorized_keys holds <!--p:KEYS-->keys for the supervisors and the project owner<!--/p-->, one key for each of the three workers (labelled crimson and worker_node), and a key labelled VVB whose owner is not recorded. Keep it until someone confirms whose it is.
+Access to the VMs is by SSH key only; the VMs refuse password logins. To give a new operator access, the operator creates a key and sends the public key to the VM administrator, who adds it to /home/ubuntu/.ssh/authorized_keys on each VM. On the broker today, authorized_keys holds <!--p:KEYS-->keys for the supervisors and the project owner<!--/p-->, one key for each of the three workers (labelled crimson and worker_node).
 
 ### How Crimson works
 
@@ -39,7 +39,7 @@ Access to the VMs is by SSH key only; the VMs refuse password logins. To give a 
 
 2. On the broker, listen.py puts every message on the RabbitMQ queue urls. Two copies of send.py take the host names out of each certificate, keep the ones whose names sound like crypto or investing (about 2.6 million a day after duplicates are removed), and put them on incubation_queue.
 
-3. RabbitMQ holds each name for 12 hours so new sites have time to go live, then moves it to cryptoscams. That queue is capped at 1,000,000 names. The workers cannot check every name, so the queue stays full and RabbitMQ drops the oldest names. That is expected.
+3. RabbitMQ holds each name for 12 hours so new sites have time to go live, then moves it to cryptoscams. That queue is capped at 1,000,000 names. The workers cannot check every name, so the queue stays full and RabbitMQ drops the oldest names.
 
 4. Each worker VM runs two copies of recv.py. Each copy takes one name at a time, fetches the site over HTTPS, and drops pages with too little text or without the wording of an investment scam. Pages that pass are screenshotted and read with OCR, then judged by a local language model (Ollama, llama3.2:3b). Pages the local model is unsure of go to OpenAI. Each copy checks about 70,000 domains a day and confirms about 70 to 110 HYIPs.
 
@@ -56,9 +56,9 @@ These rules came out of running Crimson in 2026. Keep to them unless the supervi
 - The classifier prompt is Appendix B of the original paper, kept word for word. Changes go in as additions after it.
 - Diagnose from evidence. Give a cause only when logs or measurements show it, and say so when the cause is unknown.
 - Fix whole classes of crawler failures, not single sites. The crawler should read a page the way a person would, starting with the best-labelled sign-up or deposit control.
-- The crawler's verdict-A sites and their wallets are reported without waiting for a hand label.
+- The crawler's verdict-A sites (true positives) and their wallets are reported without waiting for a hand label.
 - A site that requires a sponsor or referral code to sign up is skipped. Never guess a code.
-- Do not add new wallet address formats. If a site's coin cannot be recorded, try its other payment options.
+- Do not add new wallet address formats. If a site's coin cannot be recorded, try its other payment options. Scam Busters accepts certain cryptocurrency wallets; if they expand that list, add the new formats accordingly.
 - If your own internet provider's DNS blocks a scam site while you test from home, note it and move on. Do not work around it with hosts-file entries.
 - Any change made on a VM by hand (code, systemd units, /etc settings, RabbitMQ policies, Python packages) goes into the repository too, with secrets replaced by placeholders, so the repository stays enough to rebuild Crimson.
 
@@ -66,14 +66,14 @@ These rules came out of running Crimson in 2026. Keep to them unless the supervi
 
 How Crimson differs from the original gives the measurements behind each of these.
 
-- External CertStream feed. Crimson first ran its own CertStream server on a worker VM. It moved to an external feed to free the VMs' resources.
-- 12-hour incubation. A certificate is often issued before the site has content. Waiting 12 hours gives most sites time to go live.
-- Capped queues that drop the oldest names. The feed produces far more candidates than the workers can check. The caps keep the broker's memory and disk bounded, and dropping the oldest names keeps the newest sites flowing.
-- Local model first, OpenAI as the fallback. Local verdicts cost nothing. About one classified page in eight goes to OpenAI (8 to 20% per instance per day, November 28–30, 2026).
-- Confidence from token probabilities. The models' self-reported confidence was nearly always 90–100, so Crimson scores the probability the model gives its answer. A page is confirmed above 80. A local answer must reach 81, because a yes at exactly 80 would otherwise be filed as a rejection.
-- HTTPS only, at least 300 bytes of text, and the content filter before the screenshot (November 22–23, 2026). A screenshot is the expensive step. Filtering the page's HTML first was estimated to double throughput: no page in a random sample of 338 readable pages passed the filter, while 93.5% of known HYIPs did.
-- Two recv.py copies per worker VM. With four, Ollama ran several times slower and most requests timed out (October 18–20, 2026).
-- One crawler pass per VM per day, at staggered times. The three VMs share one Mailinator account and its daily limits, and each pass is limited to 33 sites, so the passes never overlap and stay under 100 sites a day.
+- External CertStream feed: Crimson first ran its own CertStream server on a worker VM. It moved to an external feed to free the VMs' resources.
+- 12-hour incubation: A certificate is often issued before the site has content. Waiting 12 hours gives most sites time to go live.
+- Capped queues that drop the oldest names: The feed produces far more candidates than the workers can check. The caps keep the broker's memory and disk bounded, and dropping the oldest names keeps the newest sites flowing.
+- Local model first, OpenAI as the fallback: Local verdicts cost nothing. About one classified page in eight goes to OpenAI (8 to 20% per instance per day, November 28–30, 2026).
+- Confidence from token probabilities: The models' self-reported confidence was nearly always 90–100, so Crimson scores the probability the model gives its answer. A page is confirmed above 80. A local answer must reach 81, because a yes at exactly 80 would otherwise be filed as a rejection.
+- HTTPS only, at least 300 bytes of text, and the content filter before the screenshot: A screenshot is the expensive step. Filtering the page's HTML first was estimated to double throughput: no page in a random sample of 338 readable pages passed the filter, while 93.5% of known HYIPs did.
+- Two recv.py copies per worker VM: With four, Ollama ran several times slower and most requests timed out.
+- One crawler pass per VM per day, at staggered times. The three VMs share one Mailinator account and its daily limits, and each pass is limited to 33 sites, so the passes never overlap and stay under 100 sites a day. This number can be adjusted depending on how many API calls the crawlers average. A Mailinator account on the Verified Pro plan allows 120 API calls and 60 message reads a day. Mailinator support (support@manybrain.com) may be able to move the account to the beta of its Verified Pro+ plan, which allows 240 API calls and 120 message reads a day. That is more than enough for Crimson as it stands.
 
 ## How Crimson differs from the original
 
