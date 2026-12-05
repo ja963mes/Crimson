@@ -10,17 +10,22 @@
 #
 # It lays the files out the way the live broker has them (/home/ubuntu/crimson/src), installs the
 # pinned Python packages, RabbitMQ's config, account and queue policies, and the systemd units,
-# then starts the filters and the listener. Re-running it updates the deployed copies; queues,
-# logs and collected results are left alone.
+# then starts the filters, the listener and the daily job that packages this VM's own logs. It
+# checks the archive disk (mounted at /home/ubuntu/storage) but does not set it up: that is a
+# manual step, in the guide's "The archive". Re-running it updates the deployed copies; queues,
+# logs and the archive are left alone.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 ENV_FILE=/home/ubuntu/.crimson_env.systemd
 APP=/home/ubuntu/crimson
 SRC=$APP/src
+STORAGE=/home/ubuntu/storage
+ARCHIVE=$STORAGE/crimson-archive
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
 envget() { python3 "$REPO/deploy/envfile.py" get "$ENV_FILE" "$1"; }
 
 [ "$(id -un)" = ubuntu ] || die "run this as the ubuntu user (the units run as ubuntu)"
@@ -38,12 +43,12 @@ esac
 say "System packages"
 sudo apt-get update -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
-    rabbitmq-server python3 python3-pip python3-tz rsync git
+    rabbitmq-server python3 python3-pip python3-tz rsync git zstd
 
 say "Files -> $SRC"
-mkdir -p "$SRC/utils" "$APP/collected_results"
+mkdir -p "$SRC/utils"
 install -m 0644 "$REPO"/broker/listen.py "$REPO"/broker/send.py "$REPO"/broker/test_pipeline.py \
-    "$REPO"/broker/cron.py "$REPO"/ops/funnel_report.py "$SRC/"
+    "$REPO"/broker/cron.py "$REPO"/broker/archive_broker.py "$REPO"/ops/funnel_report.py "$SRC/"
 install -m 0644 "$REPO"/broker/utils/keyword_utils.py "$REPO"/broker/utils/merged_crypto_words.txt.gz \
     "$SRC/utils/"
 # listen.py's built-in default; the unit and the settings file set CERTSTREAM_URL anyway.
@@ -51,9 +56,30 @@ python3 "$REPO/deploy/envfile.py" fill "$ENV_FILE" "$SRC/listen.py" 'ws://<CERTS
 
 say "Python packages"
 /usr/bin/python3 -m pip install --user -q -r "$REPO/broker/requirements.txt"
-( cd "$SRC" && /usr/bin/python3 -c "import pika, websocket, pytz, utils.keyword_utils as k
+( cd "$SRC" && /usr/bin/python3 -c "import pika, websocket, pytz, PIL, utils.keyword_utils as k
 assert k.match_domain_name_with_keywords('globalcrypto.com') and not k.match_domain_name_with_keywords('x.sadbirds.aws.dev')
 print('keyword filter OK')" )
+
+say "Archive disk -> $ARCHIVE"
+# Crimson's archive is the broker's second disk (200 GB on the live broker), mounted at $STORAGE
+# by an fstab line with nofail, so a missing disk cannot stop the VM from booting, and with the
+# bare mount-point folder made immutable (chattr +i), so a copy that arrives while the disk is
+# missing fails instead of filling the system disk. Both are set up by hand (guide, "The
+# archive"); this only checks the disk and links collected_results, the archive's older name.
+if mountpoint -q "$STORAGE"; then
+    mkdir -p "$ARCHIVE"
+    if [ -L "$APP/collected_results" ]; then
+        echo "collected_results -> $(readlink "$APP/collected_results")"
+    elif [ ! -e "$APP/collected_results" ]; then
+        ln -s "$ARCHIVE" "$APP/collected_results"
+    elif [ -d "$APP/collected_results" ] && [ -z "$(ls -A "$APP/collected_results")" ]; then
+        rmdir "$APP/collected_results" && ln -s "$ARCHIVE" "$APP/collected_results"
+    else
+        warn "$APP/collected_results is a folder with files in it: move them into $ARCHIVE and replace it with a link (guide, \"The archive\")"
+    fi
+else
+    warn "$STORAGE is not a mounted disk: the workers' copies and the archive jobs fail until it is (guide, \"The archive\")"
+fi
 
 say "systemd journal cap (200 MB)"
 sudo install -D -m 0644 "$REPO/broker/systemd/journald.conf.d/crimson-size.conf" \
@@ -105,6 +131,14 @@ sudo systemctl restart crimson-filter@1.service crimson-filter@2.service
 sudo systemctl restart crimson-listener.service
 sudo systemctl start crimson-listener-health.timer
 
+say "Archive: this VM's own logs"
+# Daily at 18:30-19:00 UTC; from the 2nd of a month it packages the month before onto the archive
+# disk and deletes it here. archive_broker.py also checks the workers' packages, over SSH.
+sudo install -m 0644 "$REPO/broker/systemd/crimson-archive-broker-logs.service" \
+    "$REPO/broker/systemd/crimson-archive-broker-logs.timer" /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crimson-archive-broker-logs.timer
+
 say "Status"
 sleep 15
 systemctl --no-pager --plain list-units 'crimson*' rabbitmq-server.service
@@ -116,7 +150,7 @@ cat <<EOF
 Broker installed from $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo "this checkout").
 Next:
   - Each worker's install-worker.sh prints an SSH public key. Append each one to
-    /home/ubuntu/.ssh/authorized_keys here, so workers can rsync results to $APP/collected_results.
+    /home/ubuntu/.ssh/authorized_keys here, so workers can copy results to the archive ($ARCHIVE).
   - Let workers reach this VM on TCP 5672 (RabbitMQ) and TCP 22 (SSH).
   - Check the feed: the urls queue should hold two consumers and incubation_queue should grow.
 EOF

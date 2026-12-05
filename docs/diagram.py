@@ -80,7 +80,7 @@ q1 = box(450, 320, 410, 90, 'queue: urls', ['capped at 1 GiB'], fill=QUEUE)
 b2 = box(450, 460, 410, 110, 'send.py  x2', ['keeps crypto-sounding names'])
 q2 = box(450, 620, 410, 90, 'queue: incubation_queue', ['each name waits 12 hours'], fill=QUEUE)
 q3 = box(450, 760, 410, 90, 'queue: cryptoscams', ['capped at 1,000,000 names'], fill=QUEUE)
-st = box(450, 960, 410, 110, 'collected_results/', ['central copy of every', "worker's results"])
+st = box(450, 960, 410, 110, 'Archive disk (200 GB)', ['every result, log and page;', 'finished months packaged'])
 path([(350, 370), (395, 370), (395, 220), (450, 220)])
 for a, b in ((b1, q1), (q1, b2), (b2, q2), (q2, q3)):
     path([(655, a[1] + a[3]), (655, b[1])])

@@ -43,6 +43,8 @@ ocr_domains = 0
 selenium_obj = utils.screenshot.SeleniumScreenshot()
 REMOTE_IP = QUEUE_IP
 REMOTE_USER = 'ubuntu'
+# Crimson's archive: the broker's 200 GB disk. crimson_archive.py packages each finished month there.
+ARCHIVE_DIR = os.environ.get('CRIMSON_ARCHIVE_DIR', '/home/ubuntu/storage/crimson-archive').rstrip('/')
 PRIVATE_KEY_PATH = '../../.ssh/id_ed25519'
 visited_cache = LRUCache(maxsize=1000)
 
@@ -57,14 +59,16 @@ def sync(url_name, curr_date, local_file_path, remote_file_path):
     # Absolute path on the worker node (VM1/VM2/VM3)
     abs_local_path = f"/home/ubuntu/crimson/src/{local_file_path}"
 
-    # Absolute path on the central node (the broker host, QUEUE_IP)
-    abs_remote_path = f"/home/ubuntu/crimson/collected_results/{local_file_path}"
+    # Absolute path in the archive on the broker host (QUEUE_IP). The archive disk's mount
+    # point is immutable when the disk is not mounted, so a copy then fails instead of
+    # filling the broker's system disk.
+    abs_remote_path = f"{ARCHIVE_DIR}/{local_file_path}"
 
     # Absolute path to the SSH key
     abs_key_path = "/home/ubuntu/.ssh/id_ed25519"
 
     try:
-        # --mkpath: a new instance's collected_results/data/<SYSNO>/check/ is two
+        # --mkpath: a new instance's data/<SYSNO>/check/ in the archive is two
         # levels deep, and rsync otherwise creates only the last one. The timeouts
         # stop an unreachable broker from blocking the worker (no alarm covers sync).
         subprocess.run([
@@ -1223,8 +1227,8 @@ def main():
             # after every domain sent ~2 ssh logins/s to the 2-core broker for nothing.
             # rsync copies the whole folder, so a failed sync is caught up by the next one.
             if result == "Scam Found & Confirmed!":
-                sync(url_name, curr_date, f"results/{SYSNO}/", "/home/ubuntu/crimson/collected_results/")
-                sync(url_name, curr_date, f"data/{SYSNO}/check/", "/home/ubuntu/crimson/collected_results/")
+                sync(url_name, curr_date, f"results/{SYSNO}/", ARCHIVE_DIR)
+                sync(url_name, curr_date, f"data/{SYSNO}/check/", ARCHIVE_DIR)
             ch.basic_ack(delivery_tag=method.delivery_tag)
 
     while True:

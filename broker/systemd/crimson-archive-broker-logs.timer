@@ -1,0 +1,15 @@
+[Unit]
+Description=Package the broker's logs of finished months every day
+Documentation=https://github.com/ja963mes/Crimson
+
+[Timer]
+# Daily; it does work only from the 2nd of a month, when the month before has ended more than a
+# day ago (or when an earlier failed run left a month behind). After the workers' 16:00-17:00 UTC
+# archive runs, whose package checks also run on this VM. The VM runs on Etc/UTC.
+OnCalendar=*-*-* 18:30:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=crimson-archive-broker-logs.service
+
+[Install]
+WantedBy=timers.target

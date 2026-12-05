@@ -223,6 +223,32 @@ def screenshot_for(page_path):
     return os.path.relpath(shot, HERE) + note
 
 
+FIELDS = ["domain", "address", "ioc_type", "suggested_type", "crawl_method", "label", "pages_seen",
+          "page", "screenshot", "domain_source", "first_seen_utc", "vm"]
+
+
+def archived_rows(rebuilt):
+    """Rows of the current wallets.csv to keep although no saved page here shows them any more.
+
+    crimson_archive.py moves each finished month of crawler output to the broker's archive, so
+    those pages leave this VM and the rebuild above cannot find their addresses again. A row is
+    kept when its saved page no longer exists and the rebuild did not produce the same (domain,
+    address), so wallets.csv stays the full record of every address the crawler found. A row
+    whose page still exists is the rebuild's to decide and is never kept from here.
+    """
+    if not os.path.exists(OUT):
+        return []
+    keep = []
+    with open(OUT, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            page = r.get("page") or ""
+            if not page or (r.get("domain"), r.get("address")) in rebuilt:
+                continue
+            if not os.path.exists(os.path.join(HERE, page)):
+                keep.append({k: r.get(k) or "" for k in FIELDS})
+    return keep
+
+
 def main():
     if not os.path.exists(IOCS_RESULTS):
         print(f"[wallets] no {IOCS_RESULTS} yet; nothing to build.")
@@ -281,21 +307,22 @@ def main():
             "first_seen_utc": datetime.datetime.fromtimestamp(first, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
             "vm": vm,
         })
+    blank = sum(1 for r in out_rows if not r["suggested_type"])
+    found = len(out_rows)
+    kept = archived_rows({(r["domain"], r["address"]) for r in out_rows})
+    out_rows += kept
     out_rows.sort(key=lambda r: (r["domain"], r["ioc_type"], r["address"]))
 
     tmp = OUT + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(out_rows[0].keys()) if out_rows else
-                           ["domain", "address", "ioc_type", "suggested_type", "crawl_method",
-                            "label", "pages_seen", "page", "screenshot", "domain_source",
-                            "first_seen_utc", "vm"])
+        w = csv.DictWriter(f, fieldnames=FIELDS)
         w.writeheader()
         w.writerows(out_rows)
     os.replace(tmp, OUT)
-    blank = sum(1 for r in out_rows if not r["suggested_type"])
-    print(f"[wallets] {len(out_rows)} wallet(s) from {len({r['domain'] for r in out_rows})} site(s) -> {OUT}")
-    print(f"[wallets] coin/network: {from_method} named by the crawl-time payment method, "
-          f"{len(out_rows) - blank - from_method} from the page label, {blank} still unknown")
+    print(f"[wallets] {len(out_rows)} wallet(s) from {len({r['domain'] for r in out_rows})} site(s) -> {OUT} "
+          f"({found} from saved pages, {len(kept)} kept from archived crawler output)")
+    print(f"[wallets] coin/network of the {found}: {from_method} named by the crawl-time payment method, "
+          f"{found - blank - from_method} from the page label, {blank} still unknown")
 
 
 if __name__ == "__main__":

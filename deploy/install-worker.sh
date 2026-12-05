@@ -22,8 +22,10 @@
 # It lays the files out the way the live workers have them (/home/ubuntu/crimson/src), fills in
 # the repository's placeholders from the settings file, installs the pinned Python packages,
 # Chromium, Tesseract, Xvfb, Ollama with llama3.2:3b and the systemd units, creates the SSH key the
-# workers use to send results to the broker, and starts the workers. Re-running it updates the
-# deployed copies; results, logs and the crawler's progress files are left alone.
+# workers use to send results to the broker, starts the workers and the daily archive job
+# (crimson-archive.timer, which copies to the broker's archive disk and packages finished months).
+# Re-running it updates the deployed copies; results, logs and the crawler's progress files are
+# left alone.
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -85,13 +87,15 @@ fi
 
 say "Files -> $SRC"
 mkdir -p "$SRC/utils" "$CRAWLER"
-install -m 0644 "$REPO"/worker/recv.py "$REPO"/worker/validate.py "$REPO"/ops/funnel_report.py "$SRC/"
+install -m 0644 "$REPO"/worker/recv.py "$REPO"/worker/validate.py "$REPO"/worker/crimson_archive.py \
+    "$REPO"/ops/funnel_report.py "$SRC/"
 install -m 0644 "$REPO"/worker/utils/keyword_utils.py "$REPO"/worker/utils/screenshot.py \
     "$REPO"/worker/utils/merged_crypto_words.txt.gz "$REPO"/worker/utils/improved_crypto_words.txt "$SRC/utils/"
 cp -r "$REPO"/worker/crawler/. "$CRAWLER/"
 chmod 0644 "$CRAWLER"/*.py "$CRAWLER"/*.json
 FILL="python3 $REPO/deploy/envfile.py fill $ENV_FILE"
 $FILL "$SRC/recv.py" '<BROKER_IP>=BROKER_IP'
+$FILL "$SRC/crimson_archive.py" '<BROKER_IP>=BROKER_IP'
 $FILL "$CRAWLER/crawler_script.py" '<MAILINATOR_DOMAIN>=MAILINATOR_DOMAIN' \
     '<MAILINATOR_API_KEY>=MAILINATOR_API_KEY' '<CRAWLER_PASSWORD_ALT>=CRAWLER_PASSWORD_ALT' \
     '<CRAWLER_PASSWORD>=CRAWLER_PASSWORD' '<CRAWLER_SECOND_SECRET>=CRAWLER_SECOND_SECRET'
@@ -145,7 +149,9 @@ sudo install -m 0644 "$REPO/worker/systemd/crimson-worker@.service" \
     "$REPO/worker/systemd/crimson-chromium-tmp-clean.service" \
     "$REPO/worker/systemd/crimson-chromium-tmp-clean.timer" \
     "$REPO/worker/systemd/crimson-crawler.service" \
-    "$REPO/worker/systemd/crimson-crawler.timer" /etc/systemd/system/
+    "$REPO/worker/systemd/crimson-crawler.timer" \
+    "$REPO/worker/systemd/crimson-archive.service" \
+    "$REPO/worker/systemd/crimson-archive.timer" /etc/systemd/system/
 sudo install -m 0644 "$REPO/worker/systemd/tmpfiles.d/crimson-chromium.conf" /etc/tmpfiles.d/crimson-chromium.conf
 if [ "$CRAWLER_TIME" = 03:00 ]; then
     sudo rm -f /etc/systemd/system/crimson-crawler.timer.d/schedule.conf
@@ -158,6 +164,9 @@ else
 fi
 sudo systemctl daemon-reload
 sudo systemctl enable --now crimson-chromium-tmp-clean.timer
+# Daily at 16:00-17:00 UTC. Until the broker accepts this VM's key (step 1 below) its runs fail
+# and delete nothing; the first run after that copies everything that is due.
+sudo systemctl enable --now crimson-archive.timer
 for i in $INSTANCES; do
     # restart, not just --now, so a re-run loads the files it just updated. A domain a worker
     # was holding goes back to the queue unacknowledged and another worker takes it.

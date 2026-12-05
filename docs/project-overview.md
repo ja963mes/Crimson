@@ -216,6 +216,7 @@ The paper's authors did not report the sites they found. Crimson reports them: b
 - html2text gets a fresh parser for every page (October 16), after one unclosed tag froze a worker.
 - Chromium's leftover files are cleaned every 15 minutes, the broker's journal is capped, and RabbitMQ gets four hours to start.
 - Since December 1, 2026 every drop is logged with its reason, and ops/funnel_report.py summarises them (Investigating the pipeline).
+- Since December 5, 2026 everything Crimson keeps goes to an archive on the broker's 200 GB second disk, and each finished month is packaged there and deleted from the VMs, which hold only the current month (The archive). Screenshots are stored as lossless WebP, checked pixel for pixel. Before this, the copies filled the broker's 31 GB system disk.
 
 ## Architecture
 
@@ -387,7 +388,7 @@ bash /home/ubuntu/crimson-repo/deploy/install-worker.sh \
 
 7. Record the repository commit each VM was installed from. Both install scripts print it when they finish. Re-running a script updates the deployed copies and restarts the services that use them. It leaves queues, results, logs, and the crawler’s progress files alone.
 
-Rebuilt VMs start with no history. Results, logs, screenshots, and the crawler’s records are not in the repository. If you have a backup of the broker’s collected_results or of a worker’s scambusters_submitted.csv, restore them before the crawler’s first pass so sites that were already reported are not sent again.
+Rebuilt VMs start with no history. Results, logs, screenshots, and the crawler’s records are not in the repository; they are in the archive on the broker’s second disk (see “The archive”). If that disk survived, attach it to the new broker and mount it as Phase 5, Step 1 describes. If you have a backup of the archive or of a worker’s scambusters_submitted.csv (the archive keeps a copy of it in crawler/`<host>`/), restore it before the crawler’s first pass so sites that were already reported are not sent again.
 
 ### Installing with the scripts
 
@@ -485,9 +486,9 @@ Copy the broker files into the layout the units expect, fill in the CertStream a
 
 ```
 cd /home/ubuntu/crimson-repo
-mkdir -p /home/ubuntu/crimson/src/utils /home/ubuntu/crimson/collected_results
+mkdir -p /home/ubuntu/crimson/src/utils   # the archive disk: Phase 5, Step 1
 install -m 0644 broker/listen.py broker/send.py broker/test_pipeline.py broker/cron.py \
-  ops/funnel_report.py \
+  broker/archive_broker.py ops/funnel_report.py \
   /home/ubuntu/crimson/src/
 install -m 0644 broker/utils/keyword_utils.py broker/utils/merged_crypto_words.txt.gz \
   /home/ubuntu/crimson/src/utils/
@@ -585,7 +586,7 @@ sudo systemctl restart crimson-listener.service
 
 The ss line should show a connection to port 5672 (RabbitMQ) and one to the feed's port 8080. A pair of 127.0.0.1 lines may also appear; they are local to the listener's libraries and normal. If the feed connection never comes back after a restart, the feed itself may be down; e-mail the VM administrator.
 
-- The disk alarm. From November 27, 2026, the broker’s root filesystem was 95–97% full, leaving less free space than the 3 GB limit in rabbitmq.conf. RabbitMQ raised its disk alarm and blocked every publisher. Signs: the listener and its watchdog stayed active, but the hourly count fell to zero and urls stopped moving. The alarm was gone on November 29 after space was freed (68% used). On the live broker, the largest directories were collected_results/data and src/logs.
+- The disk alarm. From November 27, 2026, the broker’s root filesystem was 95–97% full, leaving less free space than the 3 GB limit in rabbitmq.conf. RabbitMQ raised its disk alarm and blocked every publisher. Signs: the listener and its watchdog stayed active, but the hourly count fell to zero and urls stopped moving. The alarm was gone on November 29 after space was freed (68% used). On the live broker, the largest directories were collected_results/data and src/logs. Since December 2026 both are archived on the broker's second disk instead (see “The archive”).
 
 ```
 df -h / /var/lib/rabbitmq
@@ -750,12 +751,13 @@ cd /home/ubuntu/crimson-repo
 SRC=/home/ubuntu/crimson/src
 ENV=/home/ubuntu/.crimson_env.systemd
 mkdir -p $SRC/utils $SRC/authentication_crawling
-install -m 0644 worker/recv.py worker/validate.py ops/funnel_report.py $SRC/
+install -m 0644 worker/recv.py worker/validate.py worker/crimson_archive.py ops/funnel_report.py $SRC/
 install -m 0644 worker/utils/keyword_utils.py worker/utils/screenshot.py \
   worker/utils/merged_crypto_words.txt.gz worker/utils/improved_crypto_words.txt \
   $SRC/utils/
 cp -r worker/crawler/. $SRC/authentication_crawling/
 python3 deploy/envfile.py fill $ENV $SRC/recv.py '<BROKER_IP>=BROKER_IP'
+python3 deploy/envfile.py fill $ENV $SRC/crimson_archive.py '<BROKER_IP>=BROKER_IP'
 python3 deploy/envfile.py fill $ENV $SRC/authentication_crawling/crawler_script.py \
   '<MAILINATOR_DOMAIN>=MAILINATOR_DOMAIN' '<MAILINATOR_API_KEY>=MAILINATOR_API_KEY' \
   '<CRAWLER_PASSWORD>=CRAWLER_PASSWORD' '<CRAWLER_PASSWORD_ALT>=CRAWLER_PASSWORD_ALT' \
@@ -837,7 +839,7 @@ Set up SSH result sync before connecting the worker to a live queue when you ins
 broker=$(python3 /home/ubuntu/crimson-repo/deploy/envfile.py get \
   /home/ubuntu/.crimson_env.systemd BROKER_IP)
 ssh -i /home/ubuntu/.ssh/id_ed25519 -o BatchMode=yes ubuntu@$broker \
-  'test -w /home/ubuntu/crimson/collected_results && command -v rsync'
+  'test -w /home/ubuntu/storage/crimson-archive && command -v rsync'
 ```
 
 #### Step 4 Install and start the worker
@@ -1082,17 +1084,30 @@ Phase 4 is ready when a screened page produces a local verdict and an escalated 
 
 ### Phase 5 Enrichment and Storage
 
-Phase 5 starts when a worker records a confirmed HYIP verdict. The same recv.py process collects additional evidence, writes it locally, and copies it to the broker over SSH using rsync. There is no separate Phase 5 service or queue. The setup is complete when a confirmed result and its screenshot evidence are present on both the worker and the broker. deploy/install-broker.sh does Step 1, and deploy/install-worker.sh does Step 2 and creates the worker’s key for Step 3.
+Phase 5 starts when a worker records a confirmed HYIP verdict. The same recv.py process collects additional evidence, writes it locally, and copies it to the broker over SSH using rsync. There is no separate Phase 5 service or queue. The setup is complete when a confirmed result and its screenshot evidence are present on both the worker and the broker. Step 1's disk is set up by hand; deploy/install-broker.sh checks it, makes its link and does Step 6 on the broker. deploy/install-worker.sh does Step 2, creates the worker’s key for Step 3, and does Step 6 on the worker.
 
 #### Step 1 Prepare storage on the broker
 
-SSH to the broker as ubuntu. The current deployment uses `<BROKER_IP>`. The workers send their results to /home/ubuntu/crimson/collected_results, which must be writable by ubuntu, the account the workers use for SSH.
+SSH to the broker as ubuntu. The current deployment uses `<BROKER_IP>`. The workers send their results to Crimson's archive, /home/ubuntu/storage/crimson-archive, on the broker's second disk (200 GB on the live broker; the system disk is 31 GB). It must be writable by ubuntu, the account the workers use for SSH. /home/ubuntu/crimson/collected_results, the folder's name before December 2026, is a link to it. See "The archive" under Operating Crimson for what the archive holds and how it is packaged each month.
+
+Two settings protect the broker if the disk is ever missing. nofail in fstab lets the VM boot without it; without nofail, systemd stops the boot in emergency mode. The empty mount-point folder underneath is made immutable (chattr +i) before the disk is mounted over it, so a copy that arrives while the disk is missing fails instead of filling the system disk.
 
 ```
-sudo apt install -y rsync
-mkdir -p /home/ubuntu/crimson/collected_results
-test -w /home/ubuntu/crimson/collected_results
+sudo apt install -y rsync zstd
+lsblk -f                                   # find the archive disk, e.g. /dev/sdb1
+sudo mkfs.ext4 /dev/sdb1                   # ONLY for a new, empty disk: this erases it
+sudo blkid -s UUID -o value /dev/sdb1      # its UUID, for the fstab line
+mkdir -p /home/ubuntu/storage
+sudo chattr +i /home/ubuntu/storage        # while nothing is mounted on it
+echo 'UUID=<UUID> /home/ubuntu/storage ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount /home/ubuntu/storage
+sudo chown ubuntu:ubuntu /home/ubuntu/storage
+mkdir -p /home/ubuntu/storage/crimson-archive
+ln -s /home/ubuntu/storage/crimson-archive /home/ubuntu/crimson/collected_results
+findmnt /home/ubuntu/storage && test -w /home/ubuntu/storage/crimson-archive && echo ready
 ```
+
+If the archive disk survived and is attached to a rebuilt broker, skip mkfs: mounting it brings back every package and copy. install-broker.sh checks the mount and makes the link, but does not do the steps above.
 
 The worker’s rsync --mkpath option creates the nested result and evidence directories during transfer. Each worker instance writes under its own SYSNO, so keep instance names unique across VMs.
 
@@ -1128,7 +1143,7 @@ ssh -i /home/ubuntu/.ssh/id_ed25519 ubuntu@$broker true
 # 5. On the worker: check that it can log in without any prompt
 ssh -o BatchMode=yes -o IdentitiesOnly=yes \
   -i /home/ubuntu/.ssh/id_ed25519 ubuntu@$broker \
-  'test -w /home/ubuntu/crimson/collected_results && command -v rsync'
+  'test -w /home/ubuntu/storage/crimson-archive && command -v rsync'
 ```
 
 A successful test prints the broker’s rsync path. If it fails, verify that TCP 22 is reachable, the public key is authorized for the broker’s ubuntu account, and the key can be used without a prompt by the systemd worker. If you provisioned the broker at a different address, use that address here and check QUEUE_IP in the worker’s src/recv.py. The code uses QUEUE_IP for both RabbitMQ and the SSH destination.
@@ -1145,7 +1160,7 @@ printf 'Crimson Phase 5 storage check\n' > "$probe"
 rsync -avz --mkpath --timeout=60 \
   -e 'ssh -i /home/ubuntu/.ssh/id_ed25519 -o BatchMode=yes -o ConnectTimeout=20' \
   "$probe" \
-  "ubuntu@$broker:/home/ubuntu/crimson/collected_results/_setup_check/$(hostname).txt"
+  "ubuntu@$broker:/home/ubuntu/storage/crimson-archive/_setup_check/$(hostname).txt"
 ```
 
 On the broker, verify that the file exists and contains Crimson Phase 5 storage check. This proves that the worker can write through SSH and that rsync can create the destination path. It does not require a classified site.
@@ -1158,13 +1173,39 @@ For worker crimson-worker@1, compare these locations after a confirmed result:
 
 - On the worker, look in `/home/ubuntu/crimson/src/results/1/results.log.<YYMMDD>` for the result and `/home/ubuntu/crimson/src/data/1/check/<YYMMDD>/` for the screenshot evidence.
 
-- On the broker, look in /home/ubuntu/crimson/collected_results/results/1/ and /home/ubuntu/crimson/collected_results/data/1/check/ for the corresponding copies.
+- On the broker, look in /home/ubuntu/storage/crimson-archive/results/1/ and /home/ubuntu/storage/crimson-archive/data/1/check/ for the corresponding copies.
 
 The worker runs two transfers after each confirmation, one for the result directory and one for the evidence directory. Verify both copies. The result file can arrive even if the evidence transfer fails. This is also the storage handoff. The Phase 6 feeder reads each worker VM’s local result logs, while the broker holds the centralized copies.
 
+#### Step 6 Start the archive jobs
+
+Each worker copies what the live copy does not send (logs, screenshots that never reached check/, the crawler's output) to the archive every day, and packages every finished month there; the broker packages its own logs. "The archive" under Operating Crimson explains both. On each worker:
+
+```
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 worker/systemd/crimson-archive.service \
+  worker/systemd/crimson-archive.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crimson-archive.timer
+cd /home/ubuntu/crimson/src && python3 crimson_archive.py archive --dry-run   # changes nothing
+```
+
+On the broker:
+
+```
+cd /home/ubuntu/crimson-repo
+sudo install -m 0644 broker/systemd/crimson-archive-broker-logs.service \
+  broker/systemd/crimson-archive-broker-logs.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crimson-archive-broker-logs.timer
+python3 /home/ubuntu/crimson/src/archive_broker.py broker-logs --dry-run      # changes nothing
+```
+
+The worker's dry run ends with "== daily copy OK". If it fails at the first copy, the worker cannot log in to the broker (Step 3) or the archive disk is not mounted (Step 1).
+
 #### Troubleshoot enrichment and storage
 
-- A result exists on the worker but not on the broker. Signs: the domain is in the worker's results.log and llm_scams.txt but not in the broker's collected_results, and rsync-failure.txt appears in the worker's dated log folder. Since mid-October 2026 every copy has also printed "REMOTE HOST IDENTIFICATION HAS CHANGED" in the worker's journal; that warning alone does not stop the copy.
+- A result exists on the worker but not on the broker. Signs: the domain is in the worker's results.log and llm_scams.txt but not in the broker's archive, and rsync-failure.txt appears in the worker's dated log folder. Since mid-October 2026 every copy has also printed "REMOTE HOST IDENTIFICATION HAS CHANGED" in the worker's journal; that warning alone does not stop the copy. If the archive disk is not mounted on the broker (findmnt /home/ubuntu/storage prints nothing), every copy fails with "Operation not permitted" from the immutable mount point: mount the disk, and the next copy catches up.
 
 ```
 # on the worker
@@ -1174,9 +1215,9 @@ sudo journalctl -u 'crimson-worker@*' --since today --no-pager | grep -iE \
   'rsync|ssh|denied|mkpath' | tail
 broker=$(grep -oP "^QUEUE_IP = '\K[^']+" recv.py)
 ssh -i /home/ubuntu/.ssh/id_ed25519 -o BatchMode=yes ubuntu@$broker \
-  'df -h /; test -w /home/ubuntu/crimson/collected_results && echo writable'
+  'findmnt /home/ubuntu/storage; df -h /home/ubuntu/storage; test -w /home/ubuntu/storage/crimson-archive && echo writable'
 # on the broker
-ls -lt /home/ubuntu/crimson/collected_results/results/1/ | head -3
+ls -lt /home/ubuntu/storage/crimson-archive/results/1/ | head -3
 ```
 
 - The result arrived but the evidence folder did not. The two copies (results, then the screenshot folder) succeed or fail independently. Check the worker's local folder first, then the broker's:
@@ -1184,7 +1225,7 @@ ls -lt /home/ubuntu/crimson/collected_results/results/1/ | head -3
 ```
 # worker
 ls /home/ubuntu/crimson/src/data/1/check/$(TZ=America/New_York date +%y%m%d)/ | head
-ls /home/ubuntu/crimson/collected_results/data/1/check/$(TZ=America/New_York date \
+ls /home/ubuntu/storage/crimson-archive/data/1/check/$(TZ=America/New_York date \
   +%y%m%d)/ | head   # broker
 ```
 
@@ -1196,16 +1237,10 @@ grep -oE '(get_domain_creation_date|IPAPI|getIPInfo|getioc) \(\),[^,]{0,60}' err
   sort | uniq -c | sort -rn | head
 ```
 
-- A copy failed and no new site has been confirmed since. The next confirmation copies the whole results and evidence folders again, which catches up the missed files. To catch up now, run the same two copies by hand from the worker:
+- A copy failed and no new site has been confirmed since. The next confirmation copies the whole results and evidence folders again, and the daily archive job (crimson-archive.timer) re-sends every finished day, so the missed files are caught up either way. To catch up now, run the archive job's copy by hand from the worker:
 
 ```
-cd /home/ubuntu/crimson/src
-broker=$(grep -oP "^QUEUE_IP = '\K[^']+" recv.py)
-for d in results/1/ data/1/check/; do
-  rsync -avz --mkpath --timeout=60 -e \
-    'ssh -i /home/ubuntu/.ssh/id_ed25519 -o ConnectTimeout=20' \
-    /home/ubuntu/crimson/src/$d ubuntu@$broker:/home/ubuntu/crimson/collected_results/$d
-done
+cd /home/ubuntu/crimson/src && python3 crimson_archive.py copy
 ```
 
 Live verification. The broker had both results and data directories for all six active worker IDs. Older worker IDs were also present from previous runs. Commission a new worker by matching a single confirmed hostname and date in the local result record, local evidence directory, and both broker copies.
@@ -1403,22 +1438,25 @@ On the broker:
 systemctl --no-pager --plain list-units 'crimson*' rabbitmq-server.service
 sudo rabbitmqctl list_queues -q name messages_ready consumers
 sudo rabbitmq-diagnostics -q alarms
-df -h /
+df -h / /home/ubuntu/storage
 tail -n 3 /home/ubuntu/crimson/src/hourly_reports/hourly_report.log
+python3 /home/ubuntu/crimson/src/archive_broker.py list | tail -n 5
 ```
 
 - crimson-listener, crimson-filter@1, crimson-filter@2 and rabbitmq-server are active and running. crimson-listener-health.timer is active and waiting; its service only runs for a moment each minute, so it is usually not listed.
 - urls has 2 consumers and stays near zero. cryptoscams has 6 consumers, one per worker instance, and usually sits at its cap of 1,000,000.
 - No alarms are reported.
-- The disk has at least 6 GB free. RabbitMQ blocks all publishing below 3 GB free.
+- The system disk (/) has at least 6 GB free. RabbitMQ blocks all publishing below 3 GB free.
+- /home/ubuntu/storage is listed as its own disk (/dev/sdb1, 196 GB). If df shows it on /dev/sda1 instead, the archive disk is not mounted and the workers' copies are failing; see "The archive".
 - The hourly report shows about 6.3 million messages an hour. A count near zero means the feed or the listener has stopped. The first line appears an hour after the listener starts, so an empty report during the first hour is normal.
 
 On each worker:
 
 ```
 systemctl --no-pager --plain list-units 'crimson*' ollama.service
-systemctl list-timers --all crimson-crawler.timer
+systemctl list-timers --all crimson-crawler.timer crimson-archive.timer
 df -h /
+sudo journalctl -u crimson-archive.service --since -2d --no-pager -o cat | grep '^==' | tail -n 3
 d=$(TZ=America/New_York date +%y%m%d)
 for i in /home/ubuntu/crimson/src/logs/*/$d; do
   n=$(grep -c ' Done ' $i/worker.txt); c=$(cat $i/llm_scams.txt 2>/dev/null | wc -l)
@@ -1430,7 +1468,8 @@ sudo journalctl -u crimson-crawler.service --since yesterday --no-pager | tail -
 - Both crimson-worker instances and ollama are active and running.
 - The crawler timer shows its next run at that VM's slot (on a VM whose crawler is not enabled yet it lists 0 timers; systemctl cat crimson-crawler.timer shows the slot), and the last pass finished with "Crawl pass finished: 33 site(s) crawled".
 - The counts grow through the day. With cryptoscams full, each instance checks about 70,000 domains and confirms about 70 to 110 sites a day. The log folders are named by New York date.
-- The disk is below 85%.
+- The archive job's last run ended with "== daily copy OK" and "== monthly packages OK" (or "== nothing to package"). A FAILED line is not urgent, since nothing is deleted on a failure and the next day's run tries again, but find the cause before the next month starts; see "The archive".
+- The disk is below 85%. Since the archive job moves each finished month to the broker, a worker holds about one month of results.
 
 ### Investigating the pipeline
 
@@ -1640,38 +1679,37 @@ Free disk space. See Maintenance and data retention.
 
 ### Maintenance and data retention
 
-Nothing deletes Crimson's data on a schedule. On December 1, 2026 the only automatic limits were:
+Since December 5, 2026 Crimson keeps everything, in one place: the archive on the broker's 200 GB disk (see "The archive" below). Each worker and the broker's system disk hold only the current month, plus the month before until it is packaged on the 2nd. Other automatic limits:
 
 - The broker's systemd journal is capped at 200 MB by /etc/systemd/journald.conf.d/crimson-size.conf (in the repository as broker/systemd/journald.conf.d/crimson-size.conf). The workers' journals have no cap.
-- The listener's and filters' logs in src/sender-logs rotate at midnight and keep 7 days, and so do the hourly reports.
+- The hourly reports keep 7 days.
 - recv.py deletes a page's screenshots when the page is rejected.
 - Leftover Chromium temporary files are deleted after an hour.
 
-Everything else grows until someone deletes it:
+What a VM holds, and where it goes:
 
-| Where | What | Size on Dec 1, 2026 | Growth |
+| Where | What | Size | Archived |
 |---|---|---|---|
-| Broker: crimson/collected_results/data | Screenshots of every confirmed site, from all workers | 14 GB | about 1.1 GB a day |
-| Broker: crimson/src/logs/`<YYMMDD>` | The filters' passed_url_filter, deduped and sent lists | about 220 MB a day | about 220 MB a day |
-| Worker: crimson/src/data/`<SYSNO>`/check | Evidence for confirmed sites | 2.7 GB for VM1's @1 | |
-| Worker: crimson/src/data/`<SYSNO>`/screenshots | Screenshots of pages that stopped before a verdict, such as pages with too little OCR text | 2.7 GB for VM1's @1 | never deleted |
-| Worker: crimson/src/logs | Daily logs for every instance since October 1, 2026 | 0.5 to 1.6 GB | about 24 MB a day per VM |
-| Worker: systemd journal | Service output | about 4 GB on each worker | no cap |
-| Worker: crimson/src/authentication_crawling | Saved pages and evidence from the crawler | 1.6 to 1.7 GB | |
+| Worker: crimson/src/data/`<SYSNO>`/check | Evidence screenshots of confirmed sites | VM1's four instances: 1.2 GB for October 2026, 4.1 GB for November | Copied live after each confirmed site; packaged monthly |
+| Worker: crimson/src/data/`<SYSNO>`/screenshots | The same screenshots again (check/ is a copy of them), plus the few whose copy to check/ never happened because the worker timed out | about the same as check/ | Copies are not stored twice; the others are copied daily; packaged monthly |
+| Worker: crimson/src/results/`<SYSNO>` | One JSON record per confirmed site | 4 MB in October, 9 to 11 MB in November, per VM | Copied live; packaged monthly |
+| Worker: crimson/src/logs | Daily logs of each instance | about 150 MB in October, 390 MB in November, per VM | Copied the next day; packaged monthly |
+| Worker: crimson/src/authentication_crawling | The crawler's saved pages, screenshots and evidence, and its progress files | about 2 GB per VM by December | Copied daily; finished months packaged; progress files stay |
+| Broker: crimson/src/logs/`<YYMMDD>` | The filters' passed_url_filter, deduped and sent lists | about 220 MB a day | Packaged monthly onto the archive disk |
+| Broker: crimson/src/sender-logs | The listener's log, rotated daily | 7 files from November 2026, 150 MB in all; most of it from November 14 and 15 (69 MB each) | Rotated files packaged monthly |
+| Worker: systemd journal | Service output | about 4 GB on each worker | Not archived; no cap |
 
-On December 1 the broker's disk was 75% full (8.1 GB free), VM1's 85%, VM2's 70% and VM3's 69%. From November 27 to 29, 2026 the broker ran out of room, RabbitMQ's disk alarm stopped all publishing, and no new domains entered the pipeline until space was freed by hand.
+On December 1 the broker's system disk was 75% full (8.1 GB free), VM1's 85%, VM2's 70% and VM3's 69%. From November 27 to 29, 2026 the broker ran out of room, RabbitMQ's disk alarm stopped all publishing, and no new domains entered the pipeline until space was freed by hand. On December 4 the 18 GB of collected results moved from the broker's system disk to the archive disk.
 
-A retention policy is for the owners to decide. Until there is one, free space by hand after copying anything you want to keep:
+If a disk fills before the 2nd anyway:
 
 ```
-# Broker: the filters' daily logs older than 7 days
-find /home/ubuntu/crimson/src/logs -mindepth 1 -maxdepth 1 -type d -mtime +7 \
-  -exec rm -r {} +
-# Workers: screenshots of unfinished pages older than 7 days
-find /home/ubuntu/crimson/src/data/*/screenshots -mindepth 1 -maxdepth 1 -type d \
-  -mtime +7 -exec rm -r {} +
 # Any VM: shrink the systemd journal to 200 MB
 sudo journalctl --vacuum-size=200M
+# Broker, as a last resort: the filters' daily logs older than 7 days. These are not
+# archived yet, so this loses them.
+find /home/ubuntu/crimson/src/logs -mindepth 1 -maxdepth 1 -type d -mtime +7 \
+  -exec rm -r {} +
 ```
 
 Other maintenance:
@@ -1681,25 +1719,80 @@ Other maintenance:
 - Ollama, the model, and the Python packages are pinned. Upgrade them on purpose, one VM at a time, and compare that VM's verdicts and escalations with the others for a day.
 - The VMs' clocks and the crawler timers run on UTC. Times written inside recv.py's logs are a fixed UTC-5, while the log folders are named by New York date, so in summer the folder date and the times inside it differ by an hour.
 
+### The archive
+
+Crimson's archive is the broker's 200 GB disk, mounted at /home/ubuntu/storage (set up in Phase 5, Step 1). Everything Crimson keeps ends up in /home/ubuntu/storage/crimson-archive:
+
+| Folder | What | Written by |
+|---|---|---|
+| results/`<SYSNO>`/ | results.log.`<YYMMDD>`: one JSON record per confirmed site | recv.py after each confirmed site; crimson_archive.py re-sends finished days |
+| data/`<SYSNO>`/check/`<YYMMDD>`/ | Evidence screenshots of confirmed sites | the same |
+| data/`<SYSNO>`/screenshots-only/`<YYMMDD>`/ | Screenshots of confirmed sites that never reached check/ (the worker timed out before copying them) | crimson_archive.py, daily |
+| logs/`<SYSNO>`/`<YYMMDD>`/ | The workers' daily logs | crimson_archive.py, the day after |
+| logs/vmlogs-`<host>`/`<YYMMDD>`/ | A worker's logs outside any instance: VM1's send.py logs of October 1 to 4, 2026 | crimson_archive.py, daily |
+| crawler/`<host>`/ | Each worker's crawler folder without its code: saved pages, screenshots, evidence, wallets.csv and the progress files | crimson_archive.py, daily |
+| packages/`<YYYY-MM>`/ | One package per instance, crawler and set of logs for each finished month, each with its manifest and its .verified and .dropped records | crimson_archive.py and archive_broker.py, monthly |
+| wallets/ | Copies of the workers' wallets.csv made by hand in October and November 2026 | |
+
+How a month is archived. crimson_archive.py runs on each worker from crimson-archive.timer, every day between 16:00 and 17:00 UTC, after the day's crawler passes:
+
+1. Every day it copies the finished days listed above, so nothing exists only on a worker for more than about a day and a half.
+2. From the 2nd of a month, it packages every finished month still on the worker: one package per instance (for example 1-2), one for the crawler (crawler-james-crimson-1) and one for logs outside any instance. Screenshots become lossless WebP, which is decoded again and compared pixel for pixel with the PNG before it is used; a page taller or wider than 16,383 pixels, which WebP cannot hold, stays PNG. Text is compressed with zstd. Screenshots in screenshots/ that are byte-identical to their check/ copy are listed but stored once. The package's manifest (MANIFEST.tsv) lists every original file with its size, time and SHA-256.
+3. It uploads the package to packages/`<YYYY-MM>`/ and asks the broker to check it (archive_broker.py verify). The broker confirms that the upload is intact, that every original in the manifest matches the broker's own daily copy byte for byte, that every compressed file decompresses to the original, that every WebP decodes to the original pixels, and that 20 of its daily PNG copies, picked at random, decode to the same pixels. It then writes `<name>`.verified.
+4. Only then does the worker delete that month's files, and the broker delete its daily copies of them (`<name>`.dropped). From then on the package is the archive's only copy of that month.
+5. A failure stops that package before anything is deleted, and the next day's run tries again.
+
+The broker packages its own logs the same way: crimson-archive-broker-logs.timer runs every day between 18:30 and 19:00 UTC and, from the 2nd, packages the month before (src/logs/`<YYMMDD>`/ and the rotated src/sender-logs/*.log.`<date>` files) into packages/`<YYYY-MM>`/broker-logs.tar, checks it and deletes those files from the system disk. One check runs at a time on the broker; the others wait.
+
+When the crawler's output of a month leaves a worker, build_wallets.py keeps that month's rows in wallets.csv: a row whose saved page no longer exists is carried forward unchanged.
+
+To check it:
+
+```
+# Broker: every package and its state (uploaded, verified or dropped)
+python3 /home/ubuntu/crimson/src/archive_broker.py list
+# Worker: the last runs
+sudo journalctl -u crimson-archive.service --since -2d --no-pager -o cat | tail -n 40
+# Worker: what a run would do, changing nothing
+cd /home/ubuntu/crimson/src && python3 crimson_archive.py archive --dry-run
+```
+
+When a run fails, the journal says why:
+
+- "the daily copy failed": the broker could not be reached, or the archive disk is not mounted on it. Nothing is packaged that day.
+- "the broker did not verify the package": the lines before it name each file that did not match, usually a daily copy that is missing on the broker. `python3 crimson_archive.py copy` re-sends the finished days; the next run builds and checks the package again.
+- "not enough free space here to build it": building needs free space on the worker of about 90% of the month's size, plus 512 MB.
+
+To read a package on any machine with tar, zstd and Python with Pillow:
+
+```
+mkdir out && tar -xf 1-2.tar -C out
+zstd -d out/results/1-2/results.log.261015.zst          # text: byte-identical to the original
+python3 -c 'import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])' \
+  out/data/1-2/check/261015/example.com/full_page.webp full_page.png
+```
+
+A PNG saved from the WebP has exactly the original pixels, but it is not byte-identical to the original file, because PNG compression varies; the manifest's pixels column holds the SHA-256 of the original pixels. Rows of kind screenshot-dup name, in their twin column, the check/ file with the same content.
+
 ### Backups
 
-There are no automatic backups. The project owner kept copies on a laptop. Where backups should live, how often they are taken, and how long they are kept are for the owners to decide. This is what is worth keeping:
+There are no automatic backups. Within the current month, a worker's results have two copies, on the worker and in the archive. Once a month is packaged, its package on the broker's archive disk is the only copy, so losing that disk loses every finished month. The project owner kept copies on a laptop. Where backups should live, how often they are taken, and how long they are kept are for the owners to decide. This is what is worth keeping:
 
 | Data | Where | Why | Size |
 |---|---|---|---|
 | Settings files | /home/ubuntu/.crimson_env.systemd on each VM | Needed to rebuild. They hold secrets, so store them privately. | a few hundred bytes each |
-| Submission records | scambusters_submitted.csv and scambusters_review.csv in each worker's crimson/src/authentication_crawling | Stop the crawler from reporting sites again | small |
-| Crawler progress | urls.txt, fed_domains.txt, crawled_urls.txt and mailinator_usage.json in the same folder | Let the crawler resume | small |
-| Confirmed results | crimson/collected_results/results on the broker | The list of every confirmed site | 43 MB |
-| Evidence screenshots | crimson/collected_results/data on the broker | Evidence for each confirmed site | 14 GB |
+| Monthly packages | /home/ubuntu/storage/crimson-archive/packages on the broker | The only copy of every finished month: results, evidence, logs and crawler output | |
+| The current month | /home/ubuntu/storage/crimson-archive (everything except packages) on the broker | Also on the workers until it is packaged | |
+| Submission records | scambusters_submitted.csv and scambusters_review.csv in each worker's crimson/src/authentication_crawling (also copied daily to the archive's crawler/`<host>`/) | Stop the crawler from reporting sites again | small |
+| Crawler progress | urls.txt, fed_domains.txt, crawled_urls.txt and mailinator_usage.json in the same folder (also in the archive) | Let the crawler resume | small |
 | Hand labels and reporting batches | The project owner's working copy (vm-results) | History of labelling and reports made by hand | small |
 
-To copy the broker's results to a machine with SSH access to it:
+To copy the archive to a machine with SSH access to the broker (packages, once copied, never change, so later runs copy only new months):
 
 ```
 rsync -az --partial \
-  ubuntu@<BROKER_IP>:/home/ubuntu/crimson/collected_results/ \
-  ./crimson-backup/collected_results/
+  ubuntu@<BROKER_IP>:/home/ubuntu/storage/crimson-archive/ \
+  ./crimson-backup/crimson-archive/
 ```
 
 In November 2026, large copies from the project owner's PC to the VMs over the university VPN kept resetting after a few megabytes. rsync's --partial lets a re-run pick up where it stopped; that has not been tested on this link. To restore, put the files back in the same places before starting the services, and put the crawler's files back before its first pass.
@@ -1734,6 +1827,8 @@ Crawler pass ends in a timeout (VM1, November 20–22, 2026; fixed November 23).
 
 Sign-ups not confirmed: Mailinator budget used up. The crawler's log shows the Mailinator budget reached, and sign-ups wait unconfirmed. The account allows 60 message reads a day across the website and the API, and every read through the API counts twice; the three VMs share it. The budgets reset at 00:00 UTC. Avoid opening the private team inbox in the web interface on crawl days, since that spends the same budget.
 
+Archive disk not mounted after a broker reboot (not seen yet; possible since December 2026). The broker boots without its second disk, because fstab marks it nofail. Every worker's copy then fails with "Operation not permitted", since the empty mount point underneath is immutable; the workers' archive job logs "daily copy FAILED" and packages nothing, and the broker's says "the archive disk is not mounted". Nothing is lost: a worker deletes nothing until the broker has checked a package. findmnt /home/ubuntu/storage prints nothing. Try sudo mount /home/ubuntu/storage; if the disk is missing (lsblk does not list it), e-mail the VM administrator. Once it is back, the next confirmed site and the next daily run catch up every missed copy.
+
 Results not copied to the broker. rsync-failure.txt appears in the worker's dated log folder. Check the SSH key and the broker's disk space. Since the broker's host key changed in mid-October 2026, the workers log "REMOTE HOST IDENTIFICATION HAS CHANGED" on every copy; the copies still work because recv.py skips host key checking. Replace the old key in each worker's known_hosts once the new one is verified.
 
 ### Outages, escalation and recovery
@@ -1748,7 +1843,7 @@ After any repair or rebuild, confirm that:
 1. The broker's units are active, urls has 2 consumers, and incubation_queue is growing (Phases 1 and 2).
 2. cryptoscams has 6 consumers, and each worker's worker.txt is gaining Done lines (Phase 3).
 3. ollama_verdicts.txt is growing, and about one verdict in eight is escalated (Phase 4).
-4. A new confirmed site reaches the broker's collected_results (Phase 5).
+4. A new confirmed site reaches the broker's archive, /home/ubuntu/storage/crimson-archive (Phase 5).
 5. Each crawler timer shows its slot, and the next pass ends with "Crawl pass finished" and adds rows to scambusters_submitted.csv (Phase 6).
 6. The VM administrator knows Crimson is back.
 
@@ -1777,6 +1872,8 @@ All three workers run llama3.2:3b (model ID a80c4f17acd5), snap Chromium 156 or 
 | ollama.service | Workers | Ollama, with the 90-prompt-cache.conf drop-in | enabled |
 | crimson-chromium-tmp-clean.timer | Workers | removes old Chromium temporary files every 15 minutes | enabled |
 | crimson-crawler.timer | Workers | crimson-crawler.service once a day at the VM's slot | enabled after commissioning |
+| crimson-archive.timer | Workers | crimson_archive.py archive, daily 16:00-17:00 UTC: copies finished days to the archive, packages finished months | enabled |
+| crimson-archive-broker-logs.timer | Broker | archive_broker.py broker-logs, daily 18:30-19:00 UTC: packages the broker's logs of finished months | enabled |
 
 ### Outside services
 
@@ -1818,7 +1915,7 @@ Folder dates are New York dates (`<YYMMDD>`). Times inside recv.py's logs are a 
 | crimson/src/hourly_reports/hourly_report.log | Broker | Messages received from the feed each hour. Kept 7 days. |
 | crimson/src/logs/`<YYMMDD>`/passed_url_filter.txt, deduped.txt, sent.txt | Broker | Names that matched, were dropped as recent duplicates, and were sent to incubation |
 | /var/log/rabbitmq/ | Broker | RabbitMQ's own log: connections, heartbeat drops, alarms |
-| crimson/collected_results/results/`<SYSNO>`/, data/`<SYSNO>`/check/ | Broker | Every worker's results and evidence |
+| /home/ubuntu/storage/crimson-archive/results/`<SYSNO>`/, data/`<SYSNO>`/check/ | Broker (archive disk) | Every worker's results and evidence of the current month; earlier months are in packages/ (see “The archive”) |
 | crimson/src/logs/`<SYSNO>`/`<YYMMDD>`/worker.txt | Workers | One Received and one Done line per domain, with the outcome. A domain the instance took within its last 1,000 names gets a "[x] Dup" line instead of a Done line and is skipped. |
 | errors.txt, needs_retry.txt, exit.txt | Workers | Errors, pages to look at again, why recv.py stopped |
 | short_html_text.txt, short_ocr_text.txt, content_excluded_html.txt, content_excluded.txt | Workers | Pages dropped by screening, and why |

@@ -1,0 +1,20 @@
+[Unit]
+Description=Crimson archive: package the broker's own logs of finished months onto the archive disk
+Documentation=https://github.com/ja963mes/Crimson
+RequiresMountsFor=/home/ubuntu/storage
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/crimson/src
+EnvironmentFile=-/home/ubuntu/.crimson_env.systemd
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/usr/bin/python3 /home/ubuntu/crimson/src/archive_broker.py broker-logs
+# Background work on a 2-CPU VM: RabbitMQ, the listener and the filters come first.
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryMax=1500M
+OOMScoreAdjust=500
+TimeoutStartSec=6h

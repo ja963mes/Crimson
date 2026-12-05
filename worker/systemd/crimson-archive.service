@@ -1,0 +1,24 @@
+[Unit]
+Description=Crimson archive: copy finished days to the broker's archive disk, package finished months
+Documentation=https://github.com/ja963mes/Crimson
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/crimson/src
+EnvironmentFile=-/home/ubuntu/.crimson_env.systemd
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/usr/bin/python3 /home/ubuntu/crimson/src/crimson_archive.py archive
+# Background work: recv.py, Ollama and the crawler come first. MemoryMax caps the screenshot
+# conversion, and if the VM runs out of memory the kernel kills this job before anything else.
+# A job killed part-way has deleted nothing it had not finished; the next run picks it up.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryMax=4G
+OOMScoreAdjust=500
+# The first run on a VM packages a backlog of months; a normal day's run takes minutes.
+TimeoutStartSec=20h

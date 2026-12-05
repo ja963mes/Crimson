@@ -1,4 +1,5 @@
-# Broker (VM4): listen.py, send.py and utils/keyword_utils.py.
+# Broker (VM4): listen.py, send.py, utils/keyword_utils.py and archive_broker.py (Pillow: it
+# decodes the workers' WebP screenshots to check them pixel for pixel).
 #   /usr/bin/python3 -m pip install --user -r broker/requirements.txt
 # pytz comes from Ubuntu's python3-tz package (2022.1 on the live broker).
 # Versions are the ones installed on the live broker, Nov 29 2026.
@@ -7,3 +8,4 @@ websocket-client==1.9.0
 wordninja==2.0.0
 tldextract==5.3.1
 beautifulsoup4==4.15.0
+Pillow==12.2.0
