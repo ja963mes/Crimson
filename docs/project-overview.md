@@ -73,7 +73,7 @@ How Crimson differs from the original gives the measurements behind each of thes
 - Confidence from token probabilities: The models' self-reported confidence was nearly always 90–100, so Crimson scores the probability the model gives its answer. A page is confirmed above 80. A local answer must reach 81, because a yes at exactly 80 would otherwise be filed as a rejection.
 - HTTPS only, at least 300 bytes of text, and the content filter before the screenshot: A screenshot is the expensive step. Filtering the page's HTML first was estimated to double throughput: no page in a random sample of 338 readable pages passed the filter, while 93.5% of known HYIPs did.
 - Two recv.py copies per worker VM: With four, Ollama ran several times slower and most requests timed out.
-- One crawler pass per VM per day, at staggered times. The three VMs share one Mailinator account and its daily limits, and each pass is limited to 33 sites, so the passes never overlap and stay under 100 sites a day. This number can be adjusted depending on how many API calls the crawlers average. A Mailinator account on the Verified Pro plan allows 120 API calls and 60 message reads a day. Since early December 2026 the account is on the Verified Pro+ plan (m8r_verified_pro_plus), which allows 240 API calls and 120 message reads a day; Crimson keeps to 210 and 90 of them, 70 API calls and 30 read units per VM.
+- One crawler pass per VM per day, at staggered times. Each pass is limited to 100 sites, 300 a day for the three VMs (raised from 33 on December 5, 2026, against about 359 new sites a day). The three VMs share one Mailinator account and its daily limits; each VM's share is counted on that VM, so passes that run into each other cannot go over them. This number can be adjusted depending on how many API calls the crawlers average. A Mailinator account on the Verified Pro plan allows 120 API calls and 60 message reads a day. Since early December 2026 the account is on the Verified Pro+ plan (m8r_verified_pro_plus), which allows 240 API calls and 120 message reads a day; Crimson keeps to 210 and 90 of them, 70 API calls and 30 read units per VM.
 
 ## How Crimson differs from the original
 
@@ -1470,7 +1470,7 @@ sudo journalctl -u crimson-crawler.service --since yesterday --no-pager | tail -
 ```
 
 - Both crimson-worker instances and ollama are active and running.
-- The crawler timer shows its next run at that VM's slot (on a VM whose crawler is not enabled yet it lists 0 timers; systemctl cat crimson-crawler.timer shows the slot), and the last pass finished with "Crawl pass finished: 33 site(s) crawled".
+- The crawler timer shows its next run at that VM's slot (on a VM whose crawler is not enabled yet it lists 0 timers; systemctl cat crimson-crawler.timer shows the slot), and the last pass finished with "Crawl pass finished: 100 site(s) crawled" (fewer when urls.txt ran out).
 - The counts grow through the day. With cryptoscams full, each instance checks about 70,000 domains and confirms about 70 to 110 sites a day. The log folders are named by New York date.
 - The archive job's last run ended with "== daily copy OK" and "== monthly packages OK" (or "== nothing to package"). A FAILED line is not urgent, since nothing is deleted on a failure and the next day's run tries again, but find the cause before the next month starts; see "The archive".
 - The disk is below 85%. Since the archive job moves each finished month to the broker, a worker holds about one month of results.
@@ -1949,7 +1949,7 @@ Every VM has /home/ubuntu/.crimson_env.systemd, made from deploy/crimson.env.exa
 | CRAWLER_PASSWORD, CRAWLER_PASSWORD_ALT, CRAWLER_SECOND_SECRET | workers | crawler_script.py: what the crawler types into sign-up forms |
 | SCAMBUSTERS_FORM_ID, SCAMBUSTERS_REPORTER, SCAMBUSTERS_TEAM | workers | submit_scambusters.py |
 
-The crawler's daily budgets (CRAWL_SITE_LIMIT=33, MAILINATOR_API_CALLS_PER_DAY=70, MAILINATOR_READS_PER_DAY=30, and the account-wide MAILINATOR_ACCOUNT_READS_PER_DAY=90) are set in crimson-crawler.service itself.
+The crawler's daily budgets (CRAWL_SITE_LIMIT=100, MAILINATOR_API_CALLS_PER_DAY=70, MAILINATOR_READS_PER_DAY=30, and the account-wide MAILINATOR_ACCOUNT_READS_PER_DAY=90) are set in crimson-crawler.service itself.
 
 ### Logs and output files
 
@@ -1986,7 +1986,7 @@ Measured November 28 to December 1, 2026, with cryptoscams full:
 | Worker instance, per day | about 70,000 to 72,000 domains checked and 70 to 110 sites confirmed |
 | All six instances, per day | about 420,000 domains and 500 to 600 confirmed sites |
 | Local verdicts, per instance per day | 66 to 121, with 6 to 17 sent to OpenAI |
-| Crawler, per VM per day | one pass of 33 sites in 40 to 50 minutes |
+| Crawler, per VM per day | one pass of 100 sites, limited to 4 hours (from December 6, 2026). The 33-site passes of November 20 to December 5 took 21 to 62 minutes, 38 to 112 seconds a site |
 | Broker system disk growth | about 0.22 GB a day of filter logs (December 4), packaged onto the archive disk each month. Results and screenshots no longer land here. |
 | Limits | 2 recv.py per worker VM, 90 seconds per Ollama request, 300 seconds per domain, RabbitMQ blocks publishing at 60% memory or under 3 GB free disk |
 
@@ -2079,3 +2079,4 @@ Timeline, 2026:
 | 2026-12-05 | The archive on the broker's 200 GB disk: setup (Phase 5, Steps 1 and 6), The archive, retention and backups, daily checks, running the archive job by hand and getting files back, every failure message, the memory budget and package days, archive capacity, risks updated |
 | 2026-12-05 | Addresses and secrets moved out of the code into the settings file (crimson_settings.py); the install scripts no longer fill in placeholders |
 | 2026-12-05 | Mailinator budgets raised for the Verified Pro+ plan: 210 API calls and 90 read units a day for the account |
+| 2026-12-05 | Crawler raised to 100 sites a pass, 300 a day for the three VMs; pass time limit 4 hours |

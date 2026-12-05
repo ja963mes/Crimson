@@ -3,9 +3,11 @@ Description=Periodically run the Crimson authenticated crawler
 Documentation=https://github.com/ja963mes/Crimson
 
 [Timer]
-# ONE pass per VM per UTC day, staggered across the three VMs so that no two passes ever draw on
-# the shared Mailinator account at the same time. The account's budgets reset at 00:00 UTC, so
-# every slot sits after that boundary and inside the same UTC day:
+# ONE pass per VM per UTC day, staggered across the three VMs. Each VM's Mailinator share is
+# counted on that VM, so passes that overlap cannot overspend the shared account; the slots
+# spread the passes over the day and end each one (TimeoutStartSec=4h) before the archive job
+# (16:00-17:00 UTC). The account's budgets reset at 00:00 UTC, so every slot sits after that
+# boundary and inside the same UTC day:
 #
 #     crimson-1   03:00 UTC   (10pm EST the evening before)   this file, the default
 #     crimson-2   08:00 UTC   (3am EST)                       timer.d/vm2-schedule.conf
@@ -13,9 +15,9 @@ Documentation=https://github.com/ja963mes/Crimson
 #
 # The VMs run on Etc/UTC, so these are read as UTC with no timezone suffix and no DST shift.
 #
-# This replaces OnUnitInactiveSec=6h, which fired up to four passes a day: with CRAWL_SITE_LIMIT
-# at 33 that was ~132 sites per VM (~396 fleet-wide) against a 100/day ceiling. CRAWL_SITE_LIMIT
-# bounds a PASS, so the daily figure is set here, by how often a pass runs.
+# This replaces OnUnitInactiveSec=6h, which fired up to four passes a day. CRAWL_SITE_LIMIT
+# (crimson-crawler.service) bounds a PASS, so the daily figure is CRAWL_SITE_LIMIT times the
+# passes a day: 100 x 3 = 300 sites for the three VMs since Dec 5 2026.
 OnCalendar=*-*-* 03:00:00
 # A pass missed because the VM was down (or the timer was disabled) runs once on the next start
 # instead of being skipped for the day. The budgets are per UTC day, so a late pass still gets

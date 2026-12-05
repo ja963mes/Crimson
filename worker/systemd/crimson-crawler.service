@@ -15,13 +15,18 @@ EnvironmentFile=/home/ubuntu/.crimson_env.systemd
 Environment="PYTHONUNBUFFERED=1"
 
 # --- Daily budgets -------------------------------------------------------------------------
-# Every figure below is this VM's SHARE of one Mailinator account and one daily site quota.
-# Three VMs run one pass each per day (crimson-crawler.timer, staggered), so each share is a
-# third of the fleet allowance and the three passes never overlap on the shared account.
+# Every figure below is this VM's SHARE of one Mailinator account and the fleet's daily site
+# target. Three VMs run one pass each per day (crimson-crawler.timer, staggered), so each share
+# is a third of the fleet allowance.
 #
-#   sites        33 x 3 = 99      under the 100/day ceiling
+#   sites       100 x 3 = 300     of the ~359 new sites a day the feeders added (Dec 5 2026)
 #   API calls    70 x 3 = 210     of the account's 240 a day (Dec 5 2026)
 #   read units   30 x 3 = 90      of the account's 120 "Messages Consumed" a day
+#
+# Each share is counted on its own VM, so two passes that overlap still cannot take the account
+# past 210 API calls or 90 read units between them. A VM that spends its API calls or read units
+# keeps crawling with the inbox shut (sign-up and login only); only the account's incoming mail
+# running out ends a pass early.
 #
 # Read units are charged at MAILINATOR_READ_COST (2) per message opened, so 30 units is 15
 # opens, 24 after the reserve = 12 opens. crawler_script.py counts both the API calls and the
@@ -32,7 +37,7 @@ Environment="PYTHONUNBUFFERED=1"
 #
 # All budgets reset at 00:00 UTC, which is the boundary Mailinator's own stats are keyed by and
 # why every pass is scheduled after it, inside the same UTC day.
-Environment="CRAWL_SITE_LIMIT=33"
+Environment="CRAWL_SITE_LIMIT=100"
 Environment="MAILINATOR_API_CALLS_PER_DAY=70"
 Environment="MAILINATOR_READS_PER_DAY=30"
 Environment="MAILINATOR_ACCOUNT_READS_PER_DAY=90"
@@ -44,11 +49,14 @@ ExecStartPre=/usr/bin/python3 feeder.py --results /home/ubuntu/crimson/src/resul
 # One pass over urls.txt; the crawler logs to logs/logfile.log next to itself.
 ExecStartPre=/usr/bin/touch .scambusters-crawl-start
 ExecStart=/usr/bin/python3 crawler_script.py
-# A pass is bounded so it cannot run into the next VM's slot and race it on the shared account.
-# 33 sites x SITE_TIME_LIMIT_SECONDS (300) = 2h45m is the worst case, and the tightest gap
-# between two VMs is 3h (08:00 -> 11:00 UTC). Only ExecStart spends Mailinator budget, so the
-# ExecStopPost steps below may overlap the next VM harmlessly.
-TimeoutStartSec=2h45m
+# A pass is bounded so one bad night cannot run for most of a day. From Nov 20 to Dec 5 the
+# 33-site passes took 38 to 112 seconds a site (21 to 62 minutes), so 100 sites take about 1 to
+# 3.1 hours; 4h allows 144 seconds a site. 100 x SITE_TIME_LIMIT_SECONDS (300) = 8h20m is the
+# theoretical worst case and would not fit between the slots. A pass stopped by this limit loses
+# only the site in progress (crawled_urls.txt records each finished site, so the next pass
+# resumes after it), and the ExecStopPost steps below still run. 4h also ends VM3's 11:00 pass
+# before the archive job (crimson-archive.timer, 16:00-17:00 UTC).
+TimeoutStartSec=4h
 # Then pull wallet addresses (and the other IOCs) out of the pages the crawl saved,
 # the step the original ran by hand with iocs_searcher.sh. Results accumulate in
 # iocs_results next to the crawler; iocs_results.log lists pages already searched,

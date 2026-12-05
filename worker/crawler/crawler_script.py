@@ -127,7 +127,7 @@ MAILINATOR_POLL_INTERVAL = int(os.environ.get("MAILINATOR_POLL_INTERVAL") or 15)
 # skipped while seeking the crawled_urls.txt checkpoint, so each pass crawls a fresh
 # batch and the next one resumes where this one stopped. 0 means no cap.
 # Each Crimson VM feeds itself from its own worker's results (crimson-crawler.service),
-# so the three sets are disjoint; CRAWL_SITE_LIMIT=33 there keeps one round under 100.
+# so the three sets are disjoint; CRAWL_SITE_LIMIT=100 there gives 300 sites a day.
 CRAWL_SITE_LIMIT = int(os.environ.get("CRAWL_SITE_LIMIT") or 100)
 # The password every sign-up form gets, and therefore the one login must use.
 # Login used to send the literal string "PASSWORD", so no login could succeed.
