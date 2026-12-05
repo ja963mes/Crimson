@@ -3,12 +3,13 @@ Description=Run the Crimson archive job every day
 Documentation=https://github.com/ja963mes/Crimson
 
 [Timer]
-# Every day it copies the finished days to the broker's archive disk; from the 2nd of a month it
+# Every day it copies the finished days to the broker's archive disk; from the VM's package day
+# (the 2nd unless install-worker.sh --package-day set another in crimson-archive.service.d/) it
 # also packages the month that ended (and any month an earlier failed run left behind).
 # 16:00 UTC comes after all three crawler passes (03:00, 08:00 and 11:00 UTC, each at most 3 h 45 min
 # with its post-steps), so the crawler's output of the day is complete. The VMs run on Etc/UTC.
 OnCalendar=*-*-* 16:00:00
-# Spreads the three workers over an hour, so the broker rarely has two packages to check at once.
+# Spreads the three workers' daily copies over an hour.
 RandomizedDelaySec=1h
 # A run missed because the VM was down runs at the next start.
 Persistent=true

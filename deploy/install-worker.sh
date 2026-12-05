@@ -7,7 +7,7 @@
 #   cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
 #   chmod 600 /home/ubuntu/.crimson_env.systemd
 #   nano /home/ubuntu/.crimson_env.systemd        # the "Every VM" and "Workers" values
-#   bash /home/ubuntu/crimson-repo/deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00
+#   bash /home/ubuntu/crimson-repo/deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00 --package-day 2
 #
 #   --instances "A B ..."  recv.py instances (SYSNO) to run on this VM. Every instance on every VM
 #                          needs its own name; the live VMs run "1 1-2", "2 2-2" and "3 3-2".
@@ -15,6 +15,9 @@
 #                          that no two passes share the Mailinator account at once. The timer is
 #                          installed but NOT enabled, because every pass submits reports to Scam
 #                          Busters; enable it after commissioning (printed at the end).
+#   --package-day N        the day of the month (2-28) from which the archive job packages the
+#                          month before; default 2. The live VMs use 2, 3 and 4, so the broker
+#                          receives and checks one worker's packages a day.
 #   --no-browser, --no-ollama
 #                          skip Chromium or Ollama (only for containers and tests, where snaps and
 #                          a 2 GB model are not available).
@@ -41,11 +44,12 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 envget() { python3 "$REPO/deploy/envfile.py" get "$ENV_FILE" "$1"; }
 
-INSTANCES=""; CRAWLER_TIME=""; BROWSER=1; OLLAMA=1
+INSTANCES=""; CRAWLER_TIME=""; PACKAGE_DAY=2; BROWSER=1; OLLAMA=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --instances) INSTANCES=$2; shift 2 ;;
         --crawler-time) CRAWLER_TIME=$2; shift 2 ;;
+        --package-day) PACKAGE_DAY=$2; shift 2 ;;
         --no-browser) BROWSER=0; shift ;;
         --no-ollama) OLLAMA=0; shift ;;
         *) die "unknown option $1 (see the top of this script)" ;;
@@ -53,6 +57,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$INSTANCES" ] || die 'give the recv.py instances to run, e.g. --instances "1 1-2"'
 [[ "$CRAWLER_TIME" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "give the crawler's UTC slot, e.g. --crawler-time 03:00"
+[[ "$PACKAGE_DAY" =~ ^([2-9]|1[0-9]|2[0-8])$ ]] || die "--package-day must be a day from 2 to 28"
 
 [ "$(id -un)" = ubuntu ] || die "run this as the ubuntu user (the units run as ubuntu)"
 [ -f "$ENV_FILE" ] || die "$ENV_FILE is missing; copy deploy/crimson.env.example there and fill it in"
@@ -162,9 +167,17 @@ else
     printf '# Installed by deploy/install-worker.sh --crawler-time %s\n[Timer]\nOnCalendar=\nOnCalendar=*-*-* %s:00\n' \
         "$CRAWLER_TIME" "$CRAWLER_TIME" | sudo tee /etc/systemd/system/crimson-crawler.timer.d/schedule.conf >/dev/null
 fi
+if [ "$PACKAGE_DAY" = 2 ]; then
+    sudo rm -f /etc/systemd/system/crimson-archive.service.d/package-day.conf
+else
+    sudo mkdir -p /etc/systemd/system/crimson-archive.service.d
+    printf '# Installed by deploy/install-worker.sh --package-day %s\n[Service]\nEnvironment=CRIMSON_ARCHIVE_PACKAGE_DAY=%s\n' \
+        "$PACKAGE_DAY" "$PACKAGE_DAY" | sudo tee /etc/systemd/system/crimson-archive.service.d/package-day.conf >/dev/null
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable --now crimson-chromium-tmp-clean.timer
-# Daily at 16:00-17:00 UTC. Until the broker accepts this VM's key (step 1 below) its runs fail
+# Daily at 16:00-17:00 UTC; packages the month before from the --package-day of each month.
+# Until the broker accepts this VM's key (step 1 below) its runs fail
 # and delete nothing; the first run after that copies everything that is due.
 sudo systemctl enable --now crimson-archive.timer
 for i in $INSTANCES; do

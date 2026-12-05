@@ -19,7 +19,9 @@ is Crimson's archive. A worker fills it in three ways:
            broker told to drop its daily copies, so the package becomes the archive's copy of that
            month. A failure deletes nothing, and the next run tries again.
 
-crimson-archive.timer runs `archive` every day, so a finished month is packaged on the 2nd.
+crimson-archive.timer runs `archive` every day. A finished month is packaged from the worker's
+package day (CRIMSON_ARCHIVE_PACKAGE_DAY, default 2; the live workers use the 2nd, 3rd and 4th, so
+the broker receives and checks one worker's packages a day).
 
 The month of an instance's files is the New York date in their folder or file name, as recv.py
 names them. The month of crawler output is the UTC date it was last written.
@@ -76,6 +78,11 @@ CONVERTERS = max(1, min(6, (os.cpu_count() or 4) - 2))
 # Six large pages at once broke the unit's MemoryMax=4G, so conversions start only while their
 # estimated total stays within CONVERT_BUDGET, which leaves room for this process and idle workers.
 # A page that alone needs more stays PNG (the 9917x8966 one is a 0.8 MB PNG).
+# Day of the month from which the month before is packaged, 2 to 28. install-worker.sh
+# --package-day sets it in a drop-in for crimson-archive.service; VM1 uses 2, VM2 3 and VM3 4,
+# because the broker's checks slow its URL filters (December 5, 2026: urls grew to 680,000 while
+# three workers' packages arrived at once).
+PACKAGE_DAY = os.environ.get('CRIMSON_ARCHIVE_PACKAGE_DAY', '2')
 CONVERT_BASE = 100 << 20
 CONVERT_BYTES_PER_PIXEL = 36
 CONVERT_BUDGET = 3 << 30
@@ -671,11 +678,17 @@ def process(yymm, name, items, base, prefix, dry):
 
 
 def archive(dry=False, only_month=None, only_name=None):
-    # A month is finished once it ended more than a day ago (New York dates for the instances'
-    # files, UTC for the crawler's), so the first run that packages it is the one on the 2nd.
-    cur = (now_ny() - datetime.timedelta(days=1)).strftime('%y%m')
-    cur_utc = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).strftime('%y%m')
-    log(f'== monthly packages on {HOST}: months before {month_name(cur)} are finished')
+    # A month is packaged once it ended at least PACKAGE_DAY - 1 days ago (New York dates for the
+    # instances' files, UTC for the crawler's): the first run that packages it is the one on the
+    # PACKAGE_DAY-th of the next month.
+    if not (PACKAGE_DAY.isdigit() and 2 <= int(PACKAGE_DAY) <= 28):
+        copy_daily(dry)
+        log(f'== CRIMSON_ARCHIVE_PACKAGE_DAY must be a day from 2 to 28, not {PACKAGE_DAY!r}; nothing packaged')
+        return False
+    delay = datetime.timedelta(days=int(PACKAGE_DAY) - 1)
+    cur = (now_ny() - delay).strftime('%y%m')
+    cur_utc = (datetime.datetime.now(datetime.timezone.utc) - delay).strftime('%y%m')
+    log(f'== monthly packages on {HOST} (package day {PACKAGE_DAY}): months before {month_name(cur)} are due')
     if not copy_daily(dry):
         log('== the daily copy failed, so the broker may lack copies to check against; nothing packaged')
         return False

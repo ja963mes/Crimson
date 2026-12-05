@@ -375,9 +375,10 @@ git clone https://github.com/ja963mes/Crimson.git /home/ubuntu/crimson-repo
 cp /home/ubuntu/crimson-repo/deploy/crimson.env.example /home/ubuntu/.crimson_env.systemd
 chmod 600 /home/ubuntu/.crimson_env.systemd
 nano /home/ubuntu/.crimson_env.systemd
-# VM 1. VM 2 uses --instances "2 2-2" --crawler-time 08:00, VM 3 "3 3-2" and 11:00.
+# VM 1. VM 2 uses --instances "2 2-2" --crawler-time 08:00 --package-day 3,
+# VM 3 "3 3-2", 11:00 and 4.
 bash /home/ubuntu/crimson-repo/deploy/install-worker.sh \
-  --instances "1 1-2" --crawler-time 03:00 2>&1 | tee /home/ubuntu/install-worker.log
+  --instances "1 1-2" --crawler-time 03:00 --package-day 2 2>&1 | tee /home/ubuntu/install-worker.log
 ```
 
 4. Each worker install prints its SSH public key. Add every key to /home/ubuntu/.ssh/authorized_keys on the broker, then connect once from each worker and check the broker’s host key (Phase 5, Step 3). Until a worker’s key is added, its confirmed results stay on the worker; the next confirmation after that copies the whole results and evidence folders.
@@ -412,7 +413,7 @@ bash deploy/install-broker.sh 2>&1 | tee /home/ubuntu/install-broker.log
 ```
 cd /home/ubuntu/crimson-repo
 git pull
-bash deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00 2>&1 | tee \
+bash deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00 --package-day 2 2>&1 | tee \
   /home/ubuntu/install-worker.log
 ```
 
@@ -420,6 +421,7 @@ bash deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00 2>&1 | te
 |---|---|
 | --instances "A B" | The recv.py instances to run on this VM. Each name must be unique across all VMs; it names the instance's log and result folders. The live VMs use "1 1-2", "2 2-2" and "3 3-2". Two per VM; four made Ollama time out. |
 | --crawler-time HH:MM | The VM's daily crawler slot, in UTC. Give each VM its own slot (the live VMs use 03:00, 08:00 and 11:00) so their passes never share the Mailinator account at once. |
+| --package-day N | The day of the month, 2 to 28, from which the VM's archive job packages the month before (default 2). Give each VM its own day (the live VMs use 2, 3 and 4) so the broker receives and checks one worker's packages a day: on December 5, 2026, three workers' packages arriving at once let urls grow from 33,000 to its 1 GiB limit. Written as a drop-in, crimson-archive.service.d/package-day.conf. |
 | --no-browser | Skip Chromium. Only for test containers, which cannot run snaps. |
 | --no-ollama | Skip Ollama and the model. Only for tests. |
 
@@ -1185,6 +1187,10 @@ Each worker copies what the live copy does not send (logs, screenshots that neve
 cd /home/ubuntu/crimson-repo
 sudo install -m 0644 worker/systemd/crimson-archive.service \
   worker/systemd/crimson-archive.timer /etc/systemd/system/
+# VM2 and VM3 only: their package day (3 on VM2, 4 on VM3; VM1 keeps the default, 2)
+sudo mkdir -p /etc/systemd/system/crimson-archive.service.d
+printf '[Service]\nEnvironment=CRIMSON_ARCHIVE_PACKAGE_DAY=3\n' | \
+  sudo tee /etc/systemd/system/crimson-archive.service.d/package-day.conf
 sudo systemctl daemon-reload
 sudo systemctl enable --now crimson-archive.timer
 cd /home/ubuntu/crimson/src && python3 crimson_archive.py archive --dry-run   # changes nothing
@@ -1201,7 +1207,7 @@ sudo systemctl enable --now crimson-archive-broker-logs.timer
 python3 /home/ubuntu/crimson/src/archive_broker.py broker-logs --dry-run      # changes nothing
 ```
 
-The worker's dry run ends with "== daily copy OK". If it fails at the first copy, the worker cannot log in to the broker (Step 3) or the archive disk is not mounted (Step 1).
+The worker's dry run ends with "== daily copy OK". Run by hand, the job uses package day 2 unless CRIMSON_ARCHIVE_PACKAGE_DAY is set in the shell; the timer's runs read the drop-in (systemctl cat crimson-archive.service shows it). If it fails at the first copy, the worker cannot log in to the broker (Step 3) or the archive disk is not mounted (Step 1).
 
 #### Troubleshoot enrichment and storage
 
@@ -1679,7 +1685,7 @@ Free disk space. See Maintenance and data retention.
 
 ### Maintenance and data retention
 
-Since December 5, 2026 Crimson keeps everything, in one place: the archive on the broker's 200 GB disk (see "The archive" below). Each worker and the broker's system disk hold only the current month, plus the month before until it is packaged on the 2nd. Other automatic limits:
+Since December 5, 2026 Crimson keeps everything, in one place: the archive on the broker's 200 GB disk (see "The archive" below). Each worker and the broker's system disk hold only the current month, plus the month before until it is packaged (on the 2nd on VM1 and the broker, the 3rd on VM2, the 4th on VM3). Other automatic limits:
 
 - The broker's systemd journal is capped at 200 MB by /etc/systemd/journald.conf.d/crimson-size.conf (in the repository as broker/systemd/journald.conf.d/crimson-size.conf). The workers' journals have no cap.
 - The hourly reports keep 7 days.
@@ -1699,9 +1705,9 @@ What a VM holds, and where it goes:
 | Broker: crimson/src/sender-logs | The listener's log, rotated daily | 7 files from November 2026, 150 MB in all; most of it from November 14 and 15 (69 MB each) | Rotated files packaged monthly |
 | Worker: systemd journal | Service output | about 4 GB on each worker | Not archived; no cap |
 
-On December 1 the broker's system disk was 75% full (8.1 GB free), VM1's 85%, VM2's 70% and VM3's 69%. From November 27 to 29, 2026 the broker ran out of room, RabbitMQ's disk alarm stopped all publishing, and no new domains entered the pipeline until space was freed by hand. On December 4 the 18 GB of collected results moved from the broker's system disk to the archive disk.
+On December 1 the broker's system disk was 75% full (8.1 GB free), VM1's 85%, VM2's 70% and VM3's 69%. From November 27 to 29, 2026 the broker ran out of room, RabbitMQ's disk alarm stopped all publishing, and no new domains entered the pipeline until space was freed by hand. On December 4 the 18 GB of collected results moved from the broker's system disk to the archive disk. On December 5, after October and November were packaged, VM1 went from 91% full (5.8 GB free) to 69% (19 GB free), VM2 was at 59% and VM3 at 56%; the archive disk held 14 GB of packages, 11% of it.
 
-If a disk fills before the 2nd anyway:
+If a disk fills before its package day anyway:
 
 ```
 # Any VM: shrink the systemd journal to 200 MB
@@ -1737,7 +1743,7 @@ Crimson's archive is the broker's 200 GB disk, mounted at /home/ubuntu/storage (
 How a month is archived. crimson_archive.py runs on each worker from crimson-archive.timer, every day between 16:00 and 17:00 UTC, after the day's crawler passes:
 
 1. Every day it copies the finished days listed above, so nothing exists only on a worker for more than about a day and a half.
-2. From the 2nd of a month, it packages every finished month still on the worker: one package per instance (for example 1-2), one for the crawler (crawler-james-crimson-1) and one for logs outside any instance. Screenshots become lossless WebP, which is decoded again and compared pixel for pixel with the PNG before it is used; a page taller or wider than 16,383 pixels, which WebP cannot hold, stays PNG. Conversions run side by side only while their memory fits a 3 GB budget (about 100 MB plus 36 bytes per pixel each); a page too big to convert within it on its own stays PNG too. Text is compressed with zstd. Screenshots in screenshots/ that are byte-identical to their check/ copy are listed but stored once. The package's manifest (MANIFEST.tsv) lists every original file with its size, time and SHA-256.
+2. From the worker's package day (the 2nd of a month on VM1, the 3rd on VM2, the 4th on VM3; install-worker.sh --package-day), it packages every finished month still on the worker, so the broker receives and checks one worker's packages a day: one package per instance (for example 1-2), one for the crawler (crawler-james-crimson-1) and one for logs outside any instance. Screenshots become lossless WebP, which is decoded again and compared pixel for pixel with the PNG before it is used; a page taller or wider than 16,383 pixels, which WebP cannot hold, stays PNG. Conversions run side by side only while their memory fits a 3 GB budget (about 100 MB plus 36 bytes per pixel each); a page too big to convert within it on its own stays PNG too. Text is compressed with zstd. Screenshots in screenshots/ that are byte-identical to their check/ copy are listed but stored once. The package's manifest (MANIFEST.tsv) lists every original file with its size, time and SHA-256.
 3. It uploads the package to packages/`<YYYY-MM>`/ and asks the broker to check it (archive_broker.py verify). The broker confirms that the upload is intact, that every original in the manifest matches the broker's own daily copy byte for byte, that every compressed file decompresses to the original, that every WebP decodes to the original pixels, and that 20 of its daily PNG copies, picked at random, decode to the same pixels. It then writes `<name>`.verified.
 4. Only then does the worker delete that month's files, and the broker delete its daily copies of them (`<name>`.dropped). From then on the package is the archive's only copy of that month.
 5. A failure stops that package before anything is deleted, and the next day's run tries again.
