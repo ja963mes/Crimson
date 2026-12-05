@@ -1454,6 +1454,7 @@ python3 /home/ubuntu/crimson/src/archive_broker.py list | tail -n 5
 - No alarms are reported.
 - The system disk (/) has at least 6 GB free. RabbitMQ blocks all publishing below 3 GB free.
 - /home/ubuntu/storage is listed as its own disk (/dev/sdb1, 196 GB). If df shows it on /dev/sda1 instead, the archive disk is not mounted and the workers' copies are failing; see "The archive".
+- archive_broker.py list shows every finished month's packages as dropped. A month's packages appear in its first days: VM1's and the broker's logs on the 2nd, VM2's on the 3rd, VM3's on the 4th. A package that still says uploaded or verified a day later means a run stopped partway; "The archive" says what to do.
 - The hourly report shows about 6.3 million messages an hour. A count near zero means the feed or the listener has stopped. The first line appears an hour after the listener starts, so an empty report during the first hour is normal.
 
 On each worker:
@@ -1683,6 +1684,26 @@ grep -rls 'example.com' logs/*/*/ results/ | head
 
 Free disk space. See Maintenance and data retention.
 
+Run the archive job now. On a worker, sudo systemctl start --no-block crimson-archive.service runs the daily copy and packages whatever is due, with the same memory limit and priority as the timer's runs; follow it with sudo journalctl -fu crimson-archive.service. If a run is already going, the new one waits for it to finish. To retry a single package, give the month and its name; systemd-run applies the same limits:
+
+```
+sudo systemd-run --unit=crimson-archive-manual --uid=ubuntu -p MemoryMax=4G -p Nice=10 \
+  -p EnvironmentFile=-/home/ubuntu/.crimson_env.systemd -p WorkingDirectory=/home/ubuntu/crimson/src \
+  /usr/bin/python3 /home/ubuntu/crimson/src/crimson_archive.py archive --month 2026-11 --only 1-2
+sudo journalctl -fu crimson-archive-manual
+```
+
+If systemd says the unit already exists, an earlier manual run failed: sudo systemctl reset-failed crimson-archive-manual, then start it again. A month is packaged only once its package day has come (VM2 and VM3 read theirs from the unit's drop-in; a run started by systemd-run as above uses 2 unless you add -p Environment=CRIMSON_ARCHIVE_PACKAGE_DAY=3).
+
+Get a file back from a packaged month. On the broker, find it in the month's manifests and extract it outside the archive folder (see "The archive" for turning a WebP back into a PNG):
+
+```
+cd /home/ubuntu/storage/crimson-archive/packages/2026-11
+grep -l example.com *.manifest.tsv                    # which package holds it
+grep example.com 1-2.manifest.tsv | cut -f 2,6        # original path, name in the package
+mkdir -p ~/restore && tar -xf 1-2.tar -C ~/restore data/1-2/check/261125/example.com/full_page.webp
+```
+
 ### Maintenance and data retention
 
 Since December 5, 2026 Crimson keeps everything, in one place: the archive on the broker's 200 GB disk (see "The archive" below). Each worker and the broker's system disk hold only the current month, plus the month before until it is packaged (on the 2nd on VM1 and the broker, the 3rd on VM2, the 4th on VM3). Other automatic limits:
@@ -1768,6 +1789,19 @@ When a run fails, the journal says why:
 - "the daily copy failed": the broker could not be reached, or the archive disk is not mounted on it. Nothing is packaged that day.
 - "the broker did not verify the package": the lines before it name each file that did not match, usually a daily copy that is missing on the broker. `python3 crimson_archive.py copy` re-sends the finished days; the next run builds and checks the package again.
 - "not enough free space here to build it": building needs free space on the worker of about 90% of the month's size, plus 512 MB.
+- "could not read the package state from the broker", "upload failed" or "could not fetch the verified manifest": the worker could not reach the broker, or the archive disk is not mounted there (the broker's own answer follows the message). Nothing is deleted, and the next run tries again.
+- "the broker could not drop its daily copies (they stay; nothing is lost)": the worker has already deleted its files, so its later runs no longer see that month and will not ask again. The broker keeps both the package and its daily copies of that month, which takes the space twice, and the package stays "verified" in archive_broker.py list. Once the cause is fixed, drop them by hand on the broker: python3 /home/ubuntu/crimson/src/archive_broker.py drop 2026-11 1-2.
+- "N file(s) changed since packaging and were kept": files of a finished month changed between packaging and deleting, so they are in no package; later runs report them as "already archived; these N file(s) of that month stay here (check them by hand)". Copy them into the archive beside the packages, then delete them on the worker. The job's own known_hosts is used because the workers' shared one holds the broker's old key:
+
+  ```
+  cd /home/ubuntu/crimson/src
+  rsync -a --relative --mkpath -e 'ssh -o UserKnownHostsFile=/home/ubuntu/crimson/src/archive_state/known_hosts' \
+    results/1-2/results.log.261130 ubuntu@<BROKER_IP>:/home/ubuntu/storage/crimson-archive/late/2026-11/
+  ```
+
+- On the broker, "note: N daily cop(ies) changed since the check and were kept beside the package": a worker re-sent a file after the check. The newer copy stays in its daily folder; compare it with the package by hand.
+- "the crawler is running; its output is packaged on a later run" (or "has started"): normal. The crawler's month is packaged on the next day's run.
+- "error: ...; nothing deleted for this package": an unexpected error, named in the message. The other packages go ahead, and the next run tries this one again.
 - systemctl shows Result=oom-kill: the job passed its MemoryMax=4G while converting screenshots, and nothing was deleted. On December 5, 2026 six large November pages at once did this on VM1 and VM2, before the memory budget existed. `sudo journalctl -k | grep -i oom` shows the size of the process that was killed; the budget is CONVERT_BUDGET in crimson_archive.py.
 
 To read a package on any machine with tar, zstd and Python with Pillow:
@@ -1947,17 +1981,30 @@ Measured November 28 to December 1, 2026, with cryptoscams full:
 | All six instances, per day | about 420,000 domains and 500 to 600 confirmed sites |
 | Local verdicts, per instance per day | 66 to 121, with 6 to 17 sent to OpenAI |
 | Crawler, per VM per day | one pass of 33 sites in 40 to 50 minutes |
-| Broker disk growth | about 1.3 GB a day |
+| Broker system disk growth | about 0.22 GB a day of filter logs (December 4), packaged onto the archive disk each month. Results and screenshots no longer land here. |
 | Limits | 2 recv.py per worker VM, 90 seconds per Ollama request, 300 seconds per domain, RabbitMQ blocks publishing at 60% memory or under 3 GB free disk |
+
+The archive, measured when October and November 2026 were packaged on December 5:
+
+| Measure | Value |
+|---|---|
+| Archive disk growth during a month | about 1 GB a day of copies (results and screenshots about 0.95 GB, December 4), plus the crawler's output and the workers' logs |
+| One worker instance's month | 1.8 to 2.4 GB of files, packaged to 1.2 to 1.6 GB (68% of the originals for November's six) |
+| One crawler's month | 1.4 to 1.5 GB, packaged to 0.77 to 0.90 GB (57%) |
+| The broker's logs | about 6.6 GB a month at 0.22 GB a day; zstd shrank a sample day 3.5 to 4 times. November's package was only 0.08 GB, because the logs before November 29 had been deleted during the disk alarm of November 27–29. |
+| Packages per month | about 13 GB: November's 11.2 GB plus about 2 GB once the broker's logs are a full month |
+| Packaging one month, per worker | about 1.5 hours: 15 to 18 minutes to build each package of 1.5 to 2.4 GB, 6 to 9 minutes for the broker to check it |
+| Archive disk | 196 GB; 167 GB free on December 5, with 14.4 GB of packages. At about 13 GB of packages a month, and room kept for the current month's copies (about 35 GB at its end), it fills in about 10 months, around October 2027. |
 
 ### Risks and known issues
 
-As of December 1, 2026:
+As of December 5, 2026:
 
-- The broker had 8.1 GB free and grows about 1.3 GB a day. At that rate it reaches RabbitMQ's 3 GB limit in about four days, around December 4–5, unless space is freed.
-- VM1's disk is 85% full.
+- Every finished month exists only as packages on the broker's archive disk; there is no backup (see Backups). Losing that disk, or the broker with it, loses every finished month.
+- At November's rate the archive disk fills in about 10 months, around October 2027 (Normal numbers and capacity). There is no retention policy yet; the owners decide what to keep or move.
+- While the broker checks packages, its URL filters slow down and urls grows. On December 5, with three workers' packages arriving at once, urls reached its 1 GiB limit (680,000 names) and dropped the oldest. Since then each worker packages on its own day.
 - There are no automatic backups and no alerting. Outages are found by the daily check.
-- The broker is a single point of failure. Its storage stalled three times in October and November 2026, and the cause is not known.
+- The broker is a single point of failure, and it now also holds the archive. Its storage stalled three times in October and November 2026, and the cause is not known.
 - The live VMs are not Git checkouts of this repository. Changes made by hand can drift from it.
 - The deployed crawler scripts hold the Mailinator API token in their source.
 - VM2 and VM3 have both the whois and python-whois packages installed. python-whois is the one in place today; reinstalling whois would break the creation-date lookups.
@@ -2013,7 +2060,7 @@ Timeline, 2026:
 - Owners: the project owner until the handover, then the two supervisors (see Contacts and responsibilities).
 - Review: after every successful run of the project and after any change to the VMs. The owners set the schedule after the handover.
 - Rebuild test: once a semester, run the install scripts on a spare VM and follow Rebuild from scratch.
-- Last checked against the live VMs: the Architecture and phase sections on November 28–29, 2026, and the Operating and Reference sections, the troubleshooting commands and Investigating the pipeline on December 1, 2026.
+- Last checked against the live VMs: the Architecture and phase sections on November 28–29, 2026, and the Operating and Reference sections, the troubleshooting commands and Investigating the pipeline on December 1, 2026; the archive parts on December 5, 2026.
 - Distribution: the private Word copy goes to the supervisors. Keep a copy with the backups, so the guide survives if the VMs and the project owner's machines are lost.
 
 | Date | Change |
@@ -2023,3 +2070,4 @@ Timeline, 2026:
 | 2026-11-30 | Rebuild from the repository: install scripts, settings file, repository map |
 | 2026-12-01 | Contacts, working rules, operations, backups, incident playbook, reference, document control |
 | 2026-12-01 | Drop-reason logging deployed; Creating the settings file, Installing with the scripts, troubleshooting commands for every phase, Investigating the pipeline, How Crimson differs from the original |
+| 2026-12-05 | The archive on the broker's 200 GB disk: setup (Phase 5, Steps 1 and 6), The archive, retention and backups, daily checks, running the archive job by hand and getting files back, every failure message, the memory budget and package days, archive capacity, risks updated |
