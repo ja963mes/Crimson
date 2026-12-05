@@ -378,7 +378,8 @@ nano /home/ubuntu/.crimson_env.systemd
 # VM 1. VM 2 uses --instances "2 2-2" --crawler-time 08:00 --package-day 3,
 # VM 3 "3 3-2", 11:00 and 4.
 bash /home/ubuntu/crimson-repo/deploy/install-worker.sh \
-  --instances "1 1-2" --crawler-time 03:00 --package-day 2 2>&1 | tee /home/ubuntu/install-worker.log
+  --instances "1 1-2" --crawler-time 03:00 --package-day 2 \
+  2>&1 | tee /home/ubuntu/install-worker.log
 ```
 
 4. Each worker install prints its SSH public key. Add every key to /home/ubuntu/.ssh/authorized_keys on the broker, then connect once from each worker and check the broker’s host key (Phase 5, Step 3). Until a worker’s key is added, its confirmed results stay on the worker; the next confirmation after that copies the whole results and evidence folders.
@@ -413,8 +414,9 @@ bash deploy/install-broker.sh 2>&1 | tee /home/ubuntu/install-broker.log
 ```
 cd /home/ubuntu/crimson-repo
 git pull
-bash deploy/install-worker.sh --instances "1 1-2" --crawler-time 03:00 --package-day 2 2>&1 | tee \
-  /home/ubuntu/install-worker.log
+bash deploy/install-worker.sh --instances "1 1-2" \
+  --crawler-time 03:00 --package-day 2 \
+  2>&1 | tee /home/ubuntu/install-worker.log
 ```
 
 | install-worker.sh option | Meaning |
@@ -1193,7 +1195,8 @@ printf '[Service]\nEnvironment=CRIMSON_ARCHIVE_PACKAGE_DAY=3\n' | \
   sudo tee /etc/systemd/system/crimson-archive.service.d/package-day.conf
 sudo systemctl daemon-reload
 sudo systemctl enable --now crimson-archive.timer
-cd /home/ubuntu/crimson/src && python3 crimson_archive.py archive --dry-run   # changes nothing
+# a dry run changes nothing
+cd /home/ubuntu/crimson/src && python3 crimson_archive.py archive --dry-run
 ```
 
 On the broker:
@@ -1204,7 +1207,8 @@ sudo install -m 0644 broker/systemd/crimson-archive-broker-logs.service \
   broker/systemd/crimson-archive-broker-logs.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now crimson-archive-broker-logs.timer
-python3 /home/ubuntu/crimson/src/archive_broker.py broker-logs --dry-run      # changes nothing
+# a dry run changes nothing
+python3 /home/ubuntu/crimson/src/archive_broker.py broker-logs --dry-run
 ```
 
 The worker's dry run ends with "== daily copy OK". Run by hand, the job uses package day 2 unless CRIMSON_ARCHIVE_PACKAGE_DAY is set in the shell; the timer's runs read the drop-in (systemctl cat crimson-archive.service shows it). If it fails at the first copy, the worker cannot log in to the broker (Step 3) or the archive disk is not mounted (Step 1).
@@ -1463,7 +1467,8 @@ On each worker:
 systemctl --no-pager --plain list-units 'crimson*' ollama.service
 systemctl list-timers --all crimson-crawler.timer crimson-archive.timer
 df -h /
-sudo journalctl -u crimson-archive.service --since -2d --no-pager -o cat | grep '^==' | tail -n 3
+sudo journalctl -u crimson-archive.service --since -2d --no-pager -o cat \
+  | grep '^==' | tail -n 3
 d=$(TZ=America/New_York date +%y%m%d)
 for i in /home/ubuntu/crimson/src/logs/*/$d; do
   n=$(grep -c ' Done ' $i/worker.txt); c=$(cat $i/llm_scams.txt 2>/dev/null | wc -l)
@@ -1687,9 +1692,12 @@ Free disk space. See Maintenance and data retention.
 Run the archive job now. On a worker, sudo systemctl start --no-block crimson-archive.service runs the daily copy and packages whatever is due, with the same memory limit and priority as the timer's runs; follow it with sudo journalctl -fu crimson-archive.service. If a run is already going, the new one waits for it to finish. To retry a single package, give the month and its name; systemd-run applies the same limits:
 
 ```
-sudo systemd-run --unit=crimson-archive-manual --uid=ubuntu -p MemoryMax=4G -p Nice=10 \
-  -p EnvironmentFile=-/home/ubuntu/.crimson_env.systemd -p WorkingDirectory=/home/ubuntu/crimson/src \
-  /usr/bin/python3 /home/ubuntu/crimson/src/crimson_archive.py archive --month 2026-11 --only 1-2
+sudo systemd-run --unit=crimson-archive-manual --uid=ubuntu \
+  -p MemoryMax=4G -p Nice=10 \
+  -p EnvironmentFile=-/home/ubuntu/.crimson_env.systemd \
+  -p WorkingDirectory=/home/ubuntu/crimson/src \
+  /usr/bin/python3 /home/ubuntu/crimson/src/crimson_archive.py \
+  archive --month 2026-11 --only 1-2
 sudo journalctl -fu crimson-archive-manual
 ```
 
@@ -1701,7 +1709,8 @@ Get a file back from a packaged month. On the broker, find it in the month's man
 cd /home/ubuntu/storage/crimson-archive/packages/2026-11
 grep -l example.com *.manifest.tsv                    # which package holds it
 grep example.com 1-2.manifest.tsv | cut -f 2,6        # original path, name in the package
-mkdir -p ~/restore && tar -xf 1-2.tar -C ~/restore data/1-2/check/261125/example.com/full_page.webp
+mkdir -p ~/restore
+tar -xf 1-2.tar -C ~/restore data/1-2/check/261125/example.com/full_page.webp
 ```
 
 ### Maintenance and data retention
@@ -1791,18 +1800,21 @@ When a run fails, the journal says why:
 - "not enough free space here to build it": building needs free space on the worker of about 90% of the month's size, plus 512 MB.
 - "could not read the package state from the broker", "upload failed" or "could not fetch the verified manifest": the worker could not reach the broker, or the archive disk is not mounted there (the broker's own answer follows the message). Nothing is deleted, and the next run tries again.
 - "the broker could not drop its daily copies (they stay; nothing is lost)": the worker has already deleted its files, so its later runs no longer see that month and will not ask again. The broker keeps both the package and its daily copies of that month, which takes the space twice, and the package stays "verified" in archive_broker.py list. Once the cause is fixed, drop them by hand on the broker: python3 /home/ubuntu/crimson/src/archive_broker.py drop 2026-11 1-2.
-- "N file(s) changed since packaging and were kept": files of a finished month changed between packaging and deleting, so they are in no package; later runs report them as "already archived; these N file(s) of that month stay here (check them by hand)". Copy them into the archive beside the packages, then delete them on the worker. The job's own known_hosts is used because the workers' shared one holds the broker's old key:
-
-  ```
-  cd /home/ubuntu/crimson/src
-  rsync -a --relative --mkpath -e 'ssh -o UserKnownHostsFile=/home/ubuntu/crimson/src/archive_state/known_hosts' \
-    results/1-2/results.log.261130 ubuntu@<BROKER_IP>:/home/ubuntu/storage/crimson-archive/late/2026-11/
-  ```
-
+- "N file(s) changed since packaging and were kept": files of a finished month changed between packaging and deleting, so they are in no package; later runs report them as "already archived; these N file(s) of that month stay here (check them by hand)". Copy them into the archive beside the packages (the command below), then delete them on the worker.
 - On the broker, "note: N daily cop(ies) changed since the check and were kept beside the package": a worker re-sent a file after the check. The newer copy stays in its daily folder; compare it with the package by hand.
 - "the crawler is running; its output is packaged on a later run" (or "has started"): normal. The crawler's month is packaged on the next day's run.
 - "error: ...; nothing deleted for this package": an unexpected error, named in the message. The other packages go ahead, and the next run tries this one again.
 - systemctl shows Result=oom-kill: the job passed its MemoryMax=4G while converting screenshots, and nothing was deleted. On December 5, 2026 six large November pages at once did this on VM1 and VM2, before the memory budget existed. `sudo journalctl -k | grep -i oom` shows the size of the process that was killed; the budget is CONVERT_BUDGET in crimson_archive.py.
+
+To copy files that changed after packaging into the archive (here one results log of instance 1-2), run this on the worker. It uses the job's own known_hosts, because the workers' shared one holds the broker's old key:
+
+```
+cd /home/ubuntu/crimson/src
+KH=/home/ubuntu/crimson/src/archive_state/known_hosts
+rsync -a --relative --mkpath -e "ssh -o UserKnownHostsFile=$KH" \
+  results/1-2/results.log.261130 \
+  ubuntu@<BROKER_IP>:/home/ubuntu/storage/crimson-archive/late/2026-11/
+```
 
 To read a package on any machine with tar, zstd and Python with Pillow:
 
