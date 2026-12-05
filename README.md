@@ -45,6 +45,7 @@ broker/                       deployed to the broker's /home/ubuntu/crimson/src
 worker/                       deployed to each worker's /home/ubuntu/crimson/src
   recv.py                     the worker: fetch, screen, screenshot + OCR, classify, enrich, sync
   validate.py                 offline HYIP check of OCR text (not used by the services)
+  crimson_settings.py         reads addresses and secrets from the VM's settings file
   utils/                      screenshot.py, keyword_utils.py and its word models
   crawler/                    deployed as src/authentication_crawling (the authenticated crawler)
   systemd/                    worker, crawler and Chromium-cleanup units, timer drop-ins,
@@ -54,7 +55,7 @@ deploy/
   install-broker.sh           sets up a broker on a fresh Ubuntu 22.04 VM
   install-worker.sh           sets up a worker on a fresh Ubuntu 22.04 VM
   crimson.env.example         every setting and secret a VM needs (copy to ~/.crimson_env.systemd)
-  envfile.py                  reads that file and fills the placeholders below into the code
+  envfile.py                  reads one value from that file, for the install scripts
 docs/
   project-overview.md         the guide: setup, operations, incident playbook, reference (master copy)
   architecture.png, diagram.py  the pipeline diagram and the script that draws it
@@ -65,7 +66,7 @@ ops/
 tools/                        research and test tools that do not run on the VMs
 ```
 
-The repository is public, so real values are placeholders in the code: `<BROKER_IP>` in `recv.py`, `<CERTSTREAM_IP>` in the listener, the Mailinator settings and sign-up passwords in `crawler_script.py`, and the Scam Busters form ID, reporter and team in `submit_scambusters.py`. The install scripts fill them in from each VM's settings file. Keep a private copy of those settings files.
+The repository is public, and no address or secret is written in the code. Every VM keeps them in its settings file, `/home/ubuntu/.crimson_env.systemd` (template: `deploy/crimson.env.example`): the broker's address, the CertStream feed, the RabbitMQ account, the OpenAI key, the Mailinator domain and token, the crawler's sign-up passwords, and the Scam Busters form ID, reporter and team. The scripts read them when they start. Keep a private copy of those settings files.
 
 ## Rebuilding Crimson
 

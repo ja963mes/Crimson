@@ -60,7 +60,7 @@ These rules came out of running Crimson in 2026. Keep to them unless the supervi
 - A site that requires a sponsor or referral code to sign up is skipped. Never guess a code.
 - Do not add new wallet address formats. If a site's coin cannot be recorded, try its other payment options. Scam Busters accepts certain cryptocurrency wallets; if they expand that list, add the new formats accordingly.
 - If your own internet provider's DNS blocks a scam site while you test from home, note it and move on. Do not work around it with hosts-file entries.
-- Any change made on a VM by hand (code, systemd units, /etc settings, RabbitMQ policies, Python packages) goes into the repository too, with secrets replaced by placeholders, so the repository stays enough to rebuild Crimson.
+- Any change made on a VM by hand (code, systemd units, /etc settings, RabbitMQ policies, Python packages) goes into the repository too, with addresses and secrets left in the settings file and out of the code, so the repository stays enough to rebuild Crimson.
 
 ### Key decisions
 
@@ -230,7 +230,7 @@ Worker VM 1 (`<VM1_IP>`) runs @1 and @1-2. VM 2 (`<VM2_IP>`) runs @2 and @2-2. V
 
 Each worker VM runs Ollama, a Chromium cleanup timer, and one crawler timer.
 
-Use the ubuntu account and /home/ubuntu/crimson on each VM. Allow worker access to the broker on TCP 22 and 5672 within the deployment network. Allow the broker to reach the external CertStream feed on TCP 8080. If the broker gets a new address, set BROKER_IP in each worker’s settings file and re-run the worker install script, which writes it into recv.py as QUEUE_IP. All deployed Python units use /usr/bin/python3 with dependencies available to ubuntu.
+Use the ubuntu account and /home/ubuntu/crimson on each VM. Allow worker access to the broker on TCP 22 and 5672 within the deployment network. Allow the broker to reach the external CertStream feed on TCP 8080. If the broker gets a new address, set BROKER_IP in each worker’s settings file and restart the worker instances; recv.py and the archive job read it when they start. All deployed Python units use /usr/bin/python3 with dependencies available to ubuntu.
 
 ### What you need before you start
 
@@ -248,7 +248,7 @@ Everything Crimson runs is in the GitHub repository ja963mes/Crimson. A rebuild 
 
 - Network access: workers to the broker on TCP 5672 and 22, the broker to the CertStream feed, and workers to the internet for websites (HTTP and HTTPS), WHOIS (TCP 43), ip-api.com, OpenAI, Mailinator, Google Forms, the Ollama installer and model registry, PyPI, and Ubuntu’s package mirrors.
 
-Keep a private copy of every VM’s settings file in a password manager or other encrypted storage. The repository is public, so it holds placeholders instead of addresses, passwords, and keys.
+Keep a private copy of every VM’s settings file in a password manager or other encrypted storage. The repository is public, so it holds no addresses, passwords, or keys: the code reads them from the settings file.
 
 ### The repository
 
@@ -256,9 +256,9 @@ The repository keeps the broker’s files under broker/ and the workers’ files
 
 - broker/: listen.py, send.py, utils/keyword_utils.py with its word model merged_crypto_words.txt.gz, the RabbitMQ settings and queue policies in broker/rabbitmq/, the listener health check, and the systemd units in broker/systemd/. cron.py supervised the old self-hosted CertStream server and is not used now.
 
-- worker/: recv.py, utils/screenshot.py and utils/keyword_utils.py, the crawler in worker/crawler/ (deployed as src/authentication_crawling), and the systemd units, timer drop-ins, tmpfiles rule, and Ollama drop-in in worker/systemd/.
+- worker/: recv.py, crimson_settings.py (every script reads the settings file through it), utils/screenshot.py and utils/keyword_utils.py, the crawler in worker/crawler/ (deployed as src/authentication_crawling), and the systemd units, timer drop-ins, tmpfiles rule, and Ollama drop-in in worker/systemd/.
 
-- deploy/: install-broker.sh and install-worker.sh, the settings template crimson.env.example, and envfile.py, which reads the settings file and fills in the placeholders.
+- deploy/: install-broker.sh and install-worker.sh, the settings template crimson.env.example, and envfile.py, which prints one value from the settings file for the install scripts and shell commands.
 
 - broker/requirements.txt, worker/requirements.txt and worker/crawler/requirements.txt pin the Python packages to the versions on the live VMs, checked on November 29, 2026.
 
@@ -268,13 +268,13 @@ The repository keeps the broker’s files under broker/ and the workers’ files
 
 - tools/: research and test tools that do not run on the VMs: the regression runner, the classifier checks, the HYIP feature research, and the LLM browser agent.
 
-Each VM’s settings live in /home/ubuntu/.crimson_env.systemd. Copy deploy/crimson.env.example there and fill in the values for that VM’s role. systemd loads the file into every Crimson service, and the install scripts use the same values to fill in the repository’s placeholders: the broker address in recv.py, the CertStream address in the listener, the Mailinator settings and sign-up passwords in crawler_script.py, and the Scam Busters form details in submit_scambusters.py.
+Each VM’s settings live in /home/ubuntu/.crimson_env.systemd. Copy deploy/crimson.env.example there and fill in the values for that VM’s role. systemd loads the file into every Crimson service, and a script started by hand reads it through crimson_settings.py. No address or secret is written in the code: the broker address, the CertStream address, the Mailinator settings and sign-up passwords, and the Scam Busters form details all come from this file.
 
 The live VMs were not built from this repository. The broker runs copied files with no Git checkout, and the workers are clones of the original pragseclab/Crimson repository at commit b040e2d with the changes made in place. The repository was rebuilt from them, so it matches what they run. Do not copy environment files, SSH keys, inbox credentials, or research results from the live VMs.
 
 ### Creating the settings file
 
-Every Crimson VM keeps its settings and secrets in one file, /home/ubuntu/.crimson_env.systemd. These are Crimson's environment variables. systemd reads the file every time it starts a Crimson service and hands each line to the program as an environment variable. The install scripts read the same file to fill in the placeholders that the public repository uses in place of real addresses and passwords. A service only sees a change after it restarts.
+Every Crimson VM keeps its settings and secrets in one file, /home/ubuntu/.crimson_env.systemd. These are Crimson's environment variables. systemd reads the file every time it starts a Crimson service and hands each line to the program as an environment variable. A script started by hand from a shell does not get those variables, so it reads the same file through crimson_settings.py. The file is the only place Crimson keeps addresses and passwords; the code holds none. A service only sees a change after it restarts; the crawler and the archive job read the file on every run.
 
 1. Log in to the VM as ubuntu and make the file from the repository's template, readable only by you:
 
@@ -291,7 +291,7 @@ nano /home/ubuntu/.crimson_env.systemd
 
 Move with the arrow keys and type after the = sign of each line you need. Save with Ctrl+O, then Enter. Leave nano with Ctrl+X.
 
-3. Fill in the values for that VM's role. The broker needs the three values marked broker or all. A worker needs all the others. A value you leave empty makes the install script print a warning, and the step that needs it will not work until you fill it in and run the script again.
+3. Fill in the values for that VM's role. The broker needs the three values marked broker or all. A worker needs all the others. A value you leave empty makes the install script print a warning, and the step that needs it will not work until you fill it in.
 
 | Setting | VMs | Where the value comes from |
 |---|---|---|
@@ -341,7 +341,7 @@ python3 /home/ubuntu/crimson-repo/deploy/envfile.py get /home/ubuntu/.crimson_en
   BROKER_IP
 ```
 
-5. After changing a value, restart the services that use it. Values that are written into the code (BROKER_IP, CERTSTREAM_URL, the Mailinator, crawler and Scam Busters values) need the install script run again first (Everyday tasks, Change a secret). To see which settings a running service actually received, without their values:
+5. After changing a value, restart the services that use it (Everyday tasks, Change a secret). To see which settings a running service actually received, without their values:
 
 ```
 sudo cat /proc/$(systemctl show -p MainPID --value crimson-worker@1.service)/environ | tr \
@@ -432,7 +432,7 @@ What each script does, in order, with the section that explains each step:
 | install-broker.sh | Section |
 |---|---|
 | Checks the settings file; installs RabbitMQ, Python, rsync and git | Phase 1, Step 1 |
-| Copies the broker's files to /home/ubuntu/crimson/src and fills in the CertStream address | Phase 1, Step 1 |
+| Copies the broker's files to /home/ubuntu/crimson/src | Phase 1, Step 1 |
 | Installs the pinned Python packages and runs the keyword filter test | Phase 1, Step 1; Phase 2, Step 1 |
 | Caps the systemd journal; installs rabbitmq.conf and the start-timeout drop-in; restarts RabbitMQ | Phase 1, Step 1 |
 | Creates the RabbitMQ account and sets the queue policies | Phase 2, Step 2 |
@@ -443,7 +443,7 @@ What each script does, in order, with the section that explains each step:
 |---|---|
 | Checks the settings file and the CPU flags | Phase 4, Step 0 |
 | Installs Python, Tesseract, Xvfb, rsync, git, and (unless --no-browser) the Chromium snap | Phase 3, Steps 1–2 |
-| Copies the worker's files to /home/ubuntu/crimson/src and fills in the placeholders | Phase 3, Step 1; Phase 6, Step 3 |
+| Copies the worker's files to /home/ubuntu/crimson/src | Phase 3, Step 1 |
 | Installs the pinned Python packages and checks the imports | Phase 3, Step 1; Phase 6, Step 1 |
 | Installs Ollama 0.31.1 and its drop-in, pulls llama3.2:3b, and tests the chat endpoint (unless --no-ollama) | Phase 4, Step 1 |
 | Creates the SSH key for sending results to the broker | Phase 5, Step 3 |
@@ -486,7 +486,7 @@ chmod 600 /home/ubuntu/.crimson_env.systemd
 nano /home/ubuntu/.crimson_env.systemd
 ```
 
-Copy the broker files into the layout the units expect, fill in the CertStream address, and install the pinned Python packages as ubuntu so the units can import them with /usr/bin/python3. The word model merged_crypto_words.txt.gz is in the repository next to keyword_utils.py.
+Copy the broker files into the layout the units expect and install the pinned Python packages as ubuntu so the units can import them with /usr/bin/python3. The word model merged_crypto_words.txt.gz is in the repository next to keyword_utils.py.
 
 ```
 cd /home/ubuntu/crimson-repo
@@ -496,8 +496,6 @@ install -m 0644 broker/listen.py broker/send.py broker/test_pipeline.py broker/c
   /home/ubuntu/crimson/src/
 install -m 0644 broker/utils/keyword_utils.py broker/utils/merged_crypto_words.txt.gz \
   /home/ubuntu/crimson/src/utils/
-python3 deploy/envfile.py fill /home/ubuntu/.crimson_env.systemd \
-  /home/ubuntu/crimson/src/listen.py 'ws://<CERTSTREAM_IP>:8080/=CERTSTREAM_URL'
 /usr/bin/python3 -m pip install --user -r broker/requirements.txt
 /usr/bin/python3 -c "import pika, websocket"
 ```
@@ -530,18 +528,16 @@ The stock listener uses Pika’s default RabbitMQ login over loopback and declar
 
 #### Step 2 Install the listener and its health check
 
-Run these commands on the broker. The second command fills in the repository’s CERTSTREAM_IP placeholder in the installed unit. The settings file also sets CERTSTREAM_URL, and systemd gives the settings file priority over the unit’s own value.
+Run these commands on the broker. listen.py takes the feed’s address from CERTSTREAM_URL in the settings file, which the unit loads; if the value is missing, it stops with a message naming the setting. The last command prints the address it will use.
 
 ```
 cd /home/ubuntu/crimson-repo
 sudo install -m 0644 broker/systemd/crimson-listener.service \
   broker/systemd/crimson-listener-health.service \
   broker/systemd/crimson-listener-health.timer /etc/systemd/system/
-sudo python3 deploy/envfile.py fill /home/ubuntu/.crimson_env.systemd \
-  /etc/systemd/system/crimson-listener.service 'ws://<CERTSTREAM_IP>:8080/=CERTSTREAM_URL'
 sudo install -m 0755 broker/crimson-listener-health.sh \
   /usr/local/bin/crimson-listener-health.sh
-grep CERTSTREAM_URL /etc/systemd/system/crimson-listener.service
+python3 deploy/envfile.py get /home/ubuntu/.crimson_env.systemd CERTSTREAM_URL
 ```
 
 The broker needs outbound access to the feed’s address and port. The health check runs every minute and restarts the listener when it is running but cannot publish to RabbitMQ. The self-hosted CertStream server and its cron.py supervisor are outside this bring-up. If you set an override with sudo systemctl edit crimson-listener.service, restart the service to load it.
@@ -748,28 +744,20 @@ chmod 600 /home/ubuntu/.crimson_env.systemd
 nano /home/ubuntu/.crimson_env.systemd
 ```
 
-Copy the worker files into the layout the units expect. The repository’s worker/crawler folder becomes src/authentication_crawling, which Phase 6 uses. Then fill in the placeholders from the settings file. envfile.py prints a warning for every value that is still empty and leaves that placeholder in place.
+Copy the worker files into the layout the units expect. The repository’s worker/crawler folder becomes src/authentication_crawling, which Phase 6 uses. Nothing is filled in: the scripts read the broker’s address and every secret from the settings file through crimson_settings.py when they start. The last command checks that they can read BROKER_IP.
 
 ```
 cd /home/ubuntu/crimson-repo
 SRC=/home/ubuntu/crimson/src
-ENV=/home/ubuntu/.crimson_env.systemd
 mkdir -p $SRC/utils $SRC/authentication_crawling
-install -m 0644 worker/recv.py worker/validate.py worker/crimson_archive.py ops/funnel_report.py $SRC/
+install -m 0644 worker/recv.py worker/validate.py worker/crimson_archive.py \
+  worker/crimson_settings.py ops/funnel_report.py $SRC/
 install -m 0644 worker/utils/keyword_utils.py worker/utils/screenshot.py \
   worker/utils/merged_crypto_words.txt.gz worker/utils/improved_crypto_words.txt \
   $SRC/utils/
 cp -r worker/crawler/. $SRC/authentication_crawling/
-python3 deploy/envfile.py fill $ENV $SRC/recv.py '<BROKER_IP>=BROKER_IP'
-python3 deploy/envfile.py fill $ENV $SRC/crimson_archive.py '<BROKER_IP>=BROKER_IP'
-python3 deploy/envfile.py fill $ENV $SRC/authentication_crawling/crawler_script.py \
-  '<MAILINATOR_DOMAIN>=MAILINATOR_DOMAIN' '<MAILINATOR_API_KEY>=MAILINATOR_API_KEY' \
-  '<CRAWLER_PASSWORD>=CRAWLER_PASSWORD' '<CRAWLER_PASSWORD_ALT>=CRAWLER_PASSWORD_ALT' \
-  '<CRAWLER_SECOND_SECRET>=CRAWLER_SECOND_SECRET'
-python3 deploy/envfile.py fill $ENV $SRC/authentication_crawling/submit_scambusters.py \
-  '<SCAMBUSTERS_FORM_ID>=SCAMBUSTERS_FORM_ID' '<REPORTER_NAME>=SCAMBUSTERS_REPORTER' \
-  '<TEAM_NAME>=SCAMBUSTERS_TEAM'
-grep -n '^QUEUE_IP' $SRC/recv.py
+cd $SRC
+python3 -c "import crimson_settings as s; print(s.setting('BROKER_IP', required=True))"
 ```
 
 Install the Python packages the live workers run, for both the worker and the crawler.
@@ -825,7 +813,7 @@ sudo systemctl enable --now crimson-chromium-tmp-clean.timer
 
 #### Step 3 Connect the worker to the broker
 
-Step 1 wrote BROKER_IP into recv.py as QUEUE_IP. The worker uses that address for RabbitMQ and as its result-sync destination. The VM needs network access to the broker on TCP 5672 for RabbitMQ and TCP 22 for SSH, plus outbound access to fetch candidate websites.
+recv.py reads BROKER_IP from the settings file when it starts. The worker uses that address for RabbitMQ and as its result-sync destination. The VM needs network access to the broker on TCP 5672 for RabbitMQ and TCP 22 for SSH, plus outbound access to fetch candidate websites.
 
 On the broker, confirm RabbitMQ is listening on 0.0.0.0:5672, as set in rabbitmq.conf in Phase 1. Allow the worker VMs through the applicable firewall.
 
@@ -891,7 +879,7 @@ systemctl show 'crimson-worker@*' -p Id -p ActiveState -p NRestarts
 sudo journalctl -u 'crimson-worker@*' -n 30 --no-pager
 cat /home/ubuntu/crimson/src/logs/*/$(TZ=America/New_York date +%y%m%d)/exit.txt \
   2>/dev/null | tail
-grep -n '^QUEUE_IP' /home/ubuntu/crimson/src/recv.py
+grep '^BROKER_IP=' /home/ubuntu/.crimson_env.systemd
 nc -zv <BROKER_IP> 5672
 # on the broker
 sudo rabbitmqctl list_connections -q user peer_host state
@@ -1150,7 +1138,7 @@ ssh -o BatchMode=yes -o IdentitiesOnly=yes \
   'test -w /home/ubuntu/storage/crimson-archive && command -v rsync'
 ```
 
-A successful test prints the broker’s rsync path. If it fails, verify that TCP 22 is reachable, the public key is authorized for the broker’s ubuntu account, and the key can be used without a prompt by the systemd worker. If you provisioned the broker at a different address, use that address here and check QUEUE_IP in the worker’s src/recv.py. The code uses QUEUE_IP for both RabbitMQ and the SSH destination.
+A successful test prints the broker’s rsync path. If it fails, verify that TCP 22 is reachable, the public key is authorized for the broker’s ubuntu account, and the key can be used without a prompt by the systemd worker. If you provisioned the broker at a different address, use that address here and check BROKER_IP in the worker’s settings file. recv.py uses it for both RabbitMQ and the SSH destination.
 
 #### Step 4 Verify the transfer before waiting for a positive result
 
@@ -1223,7 +1211,7 @@ cd /home/ubuntu/crimson/src
 cat logs/*/$(TZ=America/New_York date +%y%m%d)/rsync-failure.txt 2>/dev/null | tail
 sudo journalctl -u 'crimson-worker@*' --since today --no-pager | grep -iE \
   'rsync|ssh|denied|mkpath' | tail
-broker=$(grep -oP "^QUEUE_IP = '\K[^']+" recv.py)
+broker=$(python3 -c "import crimson_settings as s; print(s.setting('BROKER_IP'))")
 ssh -i /home/ubuntu/.ssh/id_ed25519 -o BatchMode=yes ubuntu@$broker \
   'findmnt /home/ubuntu/storage; df -h /home/ubuntu/storage; test -w /home/ubuntu/storage/crimson-archive && echo writable'
 # on the broker
@@ -1299,14 +1287,17 @@ Keep the glob quoted. The feeder expands it itself and can read results from mul
 nano /home/ubuntu/.crimson_env.systemd
 ```
 
-3. Write the values into the crawler. crawler_script.py and submit_scambusters.py read these values from their own source, not from the environment, and the repository copies hold placeholders on those lines. Re-run the worker install script, or the envfile.py commands in Phase 3, Step 1, to fill them in, then check that no placeholder is left:
+3. Check that the crawler can read them. crawler_script.py and submit_scambusters.py read these values from the settings file on every run, so nothing else changes. This prints each name with set or EMPTY, never the value; the crawler refuses to sign up while any of the first five is EMPTY, and submit_scambusters.py refuses to post while any of the last three is:
 
 ```
-cd /home/ubuntu/crimson/src/authentication_crawling
-grep -n '<[A-Z_][A-Z_]*>' crawler_script.py submit_scambusters.py
+cd /home/ubuntu/crimson/src
+python3 - <<'EOF'
+import crimson_settings as s
+for k in ('MAILINATOR_DOMAIN', 'MAILINATOR_API_KEY', 'CRAWLER_PASSWORD', 'CRAWLER_PASSWORD_ALT',
+          'CRAWLER_SECOND_SECRET', 'SCAMBUSTERS_FORM_ID', 'SCAMBUSTERS_REPORTER', 'SCAMBUSTERS_TEAM'):
+    print(k, 'set' if s.setting(k) else 'EMPTY')
+EOF
 ```
-
-The live VMs’ crawler scripts hold the Mailinator token in their source. If those copies were exposed, revoke that token and use a new one.
 
 Then send a test message to an inbox on the private domain and confirm it appears in Private Team Inbox. Use an authorized test site to verify that the crawler can retrieve its confirmation email.
 
@@ -1644,12 +1635,12 @@ python3 -m json.tool hyip_evidence_example-domain.com.json | head -80
 
 ### Everyday tasks
 
-Deploy a code change. Make the change in the repository first and push it. On VMs built with the install scripts, pull and re-run the script; it copies the files, fills in the placeholders, and restarts the services that use them. The live VMs were not built that way. On them, keep a backup of each file you replace, copy the new file into place, fill in its placeholders as in Phase 3, Step 1, and restart the services that run it:
+Deploy a code change. Make the change in the repository first and push it. On VMs built with the install scripts, pull and re-run the script; it copies the files and restarts the services that use them. The live VMs were not built that way. On them, keep a backup of each file you replace, copy the new file into place, and restart the services that run it:
 
 ```
 cd /home/ubuntu/crimson/src
 cp recv.py recv.py.bak-$(date +%F)-before-my-change
-# copy the new recv.py into place and fill in <BROKER_IP>, then:
+# copy the new recv.py into place, then:
 sudo systemctl restart crimson-worker@1.service crimson-worker@1-2.service
 ```
 
@@ -1674,7 +1665,9 @@ Change a secret. Edit the settings file on every VM that uses the value, then:
 
 - RABBITMQ_PASS: run sudo rabbitmqctl change_password with the account name and the new password on the broker, then restart the filters and every worker instance.
 - OPENAI_API_KEY or OPENAI_MODEL: restart the worker instances.
-- MAILINATOR_API_KEY, the crawler passwords, or the Scam Busters values: the crawler scripts hold these in their own source. Fill them in again as in Phase 3, Step 1; the next pass uses them.
+- BROKER_IP: restart the worker instances; the archive job reads it on its next run.
+- CERTSTREAM_URL: restart crimson-listener.service on the broker.
+- MAILINATOR_DOMAIN, MAILINATOR_API_KEY, the crawler passwords, or the Scam Busters values: nothing to restart; the next crawler pass reads them.
 
 Run a crawler pass now. sudo systemctl start crimson-crawler.service runs a full pass, including the Scam Busters submission, and uses that day's Mailinator budget. For a single test site, use the --url option (Phase 6, Step 4).
 
@@ -1943,17 +1936,17 @@ All three workers run llama3.2:3b (model ID a80c4f17acd5), snap Chromium 156 or 
 
 ### Settings file
 
-Every VM has /home/ubuntu/.crimson_env.systemd, made from deploy/crimson.env.example and readable only by ubuntu.
+Every VM has /home/ubuntu/.crimson_env.systemd, made from deploy/crimson.env.example and readable only by ubuntu. The scripts read it through crimson_settings.py (listen.py through its unit); no value is written in the code.
 
 | Setting | VMs | Used by |
 |---|---|---|
 | RABBITMQ_USER, RABBITMQ_PASS | all | the filters and workers log in to RabbitMQ with them; install-broker.sh creates the account |
 | CERTSTREAM_URL | broker | listen.py |
-| BROKER_IP | workers | written into recv.py as QUEUE_IP: RabbitMQ and the rsync target |
+| BROKER_IP | workers | recv.py (RabbitMQ and the rsync target) and crimson_archive.py |
 | OPENAI_API_KEY, OPENAI_MODEL | workers | recv.py's fallback classifier |
-| MAILINATOR_DOMAIN, MAILINATOR_API_KEY | workers | written into crawler_script.py |
-| CRAWLER_PASSWORD, CRAWLER_PASSWORD_ALT, CRAWLER_SECOND_SECRET | workers | written into crawler_script.py; what the crawler types into sign-up forms |
-| SCAMBUSTERS_FORM_ID, SCAMBUSTERS_REPORTER, SCAMBUSTERS_TEAM | workers | written into submit_scambusters.py |
+| MAILINATOR_DOMAIN, MAILINATOR_API_KEY | workers | crawler_script.py |
+| CRAWLER_PASSWORD, CRAWLER_PASSWORD_ALT, CRAWLER_SECOND_SECRET | workers | crawler_script.py: what the crawler types into sign-up forms |
+| SCAMBUSTERS_FORM_ID, SCAMBUSTERS_REPORTER, SCAMBUSTERS_TEAM | workers | submit_scambusters.py |
 
 The crawler's daily budgets (CRAWL_SITE_LIMIT=33, MAILINATOR_API_CALLS_PER_DAY=40, MAILINATOR_READS_PER_DAY=20) are set in crimson-crawler.service itself.
 
@@ -2083,3 +2076,4 @@ Timeline, 2026:
 | 2026-12-01 | Contacts, working rules, operations, backups, incident playbook, reference, document control |
 | 2026-12-01 | Drop-reason logging deployed; Creating the settings file, Installing with the scripts, troubleshooting commands for every phase, Investigating the pipeline, How Crimson differs from the original |
 | 2026-12-05 | The archive on the broker's 200 GB disk: setup (Phase 5, Steps 1 and 6), The archive, retention and backups, daily checks, running the archive job by hand and getting files back, every failure message, the memory budget and package days, archive capacity, risks updated |
+| 2026-12-05 | Addresses and secrets moved out of the code into the settings file (crimson_settings.py); the install scripts no longer fill in placeholders |

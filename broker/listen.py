@@ -12,17 +12,17 @@ from datetime import timezone, timedelta
 listen.py is a messenger. It listens to a CertStream WebSocket feed and sets up the
 RabbitMQ pipeline, then forwards the raw data to the RabbitMQ message broker.
 
-The feed is now an EXTERNAL CertStream server rather than the self-hosted one that
-cron.py used to supervise. Override with the CERTSTREAM_URL env var; cron.py and
-certstream-server/ are left in place so reverting to the local feed only means
-setting CERTSTREAM_URL=ws://<BROKER_IP>:4000 and starting cron.py again.
+The feed is an EXTERNAL CertStream server rather than the self-hosted one that
+cron.py used to supervise; the self-hosted server is not part of this repository.
+Its address is CERTSTREAM_URL in the broker's settings file, which systemd loads
+into crimson-listener.service.
 """
 
 # Configuration
 # External CertStream feed. Emits 'certificate_update' frames with
 # data.leaf_cert.all_domains (what send.py parses) plus periodic 'heartbeat'
 # frames, which send.py discards via its message_type guard.
-CERTSTREAM_URL = os.environ.get('CERTSTREAM_URL', 'ws://<CERTSTREAM_IP>:8080/')
+CERTSTREAM_URL = os.environ.get('CERTSTREAM_URL', '')
 RABBITMQ_HOST = 'localhost'
 QUEUE_NAME = 'urls'
 LOG_DIR = "sender-logs"
@@ -153,5 +153,7 @@ class CryptoScamListener:
                 self.connection.close()
 
 if __name__ == "__main__":
+    if not CERTSTREAM_URL.startswith(('ws://', 'wss://')):
+        raise SystemExit('CERTSTREAM_URL is not set: add the feed (ws://host:port/) to /home/ubuntu/.crimson_env.systemd')
     listener = CryptoScamListener()
     listener.run()

@@ -53,11 +53,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES_FILE = os.path.join(HERE, 'other', 'names.txt')        # dictionary of common names
 URLS_FILE = os.path.join(HERE, 'urls.txt')                   # crawler input, produced by feeder.py
 CRAWLED_URLS_FILE = os.path.join(HERE, 'crawled_urls.txt')   # single-URL resume checkpoint
-# Mailinator email-confirmation is optional; set these env vars to enable it.
-# On the Crimson VMs they come from ~/.crimson_env.systemd via the unit's
-# EnvironmentFile, so the API token never lives in this file or the repo.
-EMAIL_DOMAIN = "<MAILINATOR_DOMAIN>"
-MAILINATOR_API_KEY =  "<MAILINATOR_API_KEY>"
+# Addresses and secrets come from the VM's settings file through crimson_settings.py, which sits
+# next to recv.py in the folder above this one; none of them is written in this file.
+sys.path.append(os.path.dirname(HERE))
+from crimson_settings import setting  # noqa: E402
+# The Mailinator private domain every sign-up e-mail address uses, and the API token that reads
+# the confirmation e-mails (without a token the e-mail confirmation step is skipped).
+EMAIL_DOMAIN = setting('MAILINATOR_DOMAIN')
+MAILINATOR_API_KEY = setting('MAILINATOR_API_KEY')
 # "private" addresses the account's private domain (EMAIL_DOMAIN) in the v2 API.
 MAILINATOR_API = 'https://api.mailinator.com/api/v2/domains/private'
 MAILINATOR_WAIT_SECONDS = 60   # how long to poll the sign-up inbox for a confirmation email
@@ -122,8 +125,9 @@ CRAWL_SITE_LIMIT = int(os.environ.get("CRAWL_SITE_LIMIT") or 100)
 # The password every sign-up form gets, and therefore the one login must use.
 # Login used to send the literal string "PASSWORD", so no login could succeed.
 # 'Pass@1234' was refused as too weak by sign-up checks against breached-password
-# lists (swifttradinginc.live, Oct 24); this one is long and not a common password.
-ACCOUNT_PASSWORD = '<CRAWLER_PASSWORD>'
+# lists (swifttradinginc.live, Oct 24), so CRAWLER_PASSWORD in the settings file is long, has
+# symbols, and is not a common password.
+ACCOUNT_PASSWORD = setting('CRAWLER_PASSWORD')
 # Chromium location. The default matches the Crimson worker nodes (snap Chromium shim), the
 # same path recv.py uses. Override via env for other environments. SeleniumBase downloads a
 # chromedriver that matches the browser, so no chromedriver path is set.
@@ -794,12 +798,13 @@ def place_value(hints):
     return None
 
 # Passwords. ACCOUNT_PASSWORD has symbols and is 14 characters long. Sites that allow only
-# letters and digits, 8-12 characters, get ACCOUNT_PASSWORD_ALT: tradevistavelocityinvestmentmark.com
+# letters and digits, 8-12 characters, get ACCOUNT_PASSWORD_ALT (CRAWLER_PASSWORD_ALT in the
+# settings file: 8-12 letters and digits with an upper-case letter and a digit): tradevistavelocityinvestmentmark.com
 # checks /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d]{8,12}$/ in its own script and keeps "Create
 # Account" disabled until it passes. The alternative is used when a password field's maxlength or
 # pattern refuses ACCOUNT_PASSWORD, or (see fill_sign_up_form) when the submit button stays disabled.
 # password_used is the one the account got, for the login.
-ACCOUNT_PASSWORD_ALT = '<CRAWLER_PASSWORD_ALT>'
+ACCOUNT_PASSWORD_ALT = setting('CRAWLER_PASSWORD_ALT')
 password_used = ACCOUNT_PASSWORD
 
 # A second secret in the sign-up form (transaction code, PIN, withdrawal or fund password) gets its
@@ -809,7 +814,7 @@ password_used = ACCOUNT_PASSWORD
 # gets digits. These fields are left out of password_for()'s length and pattern check.
 SECOND_SECRET_RE = re.compile(r"transaction|\bpin\b|secret|security.?(code|pin|password)|withdraw\w*.?(password|pin|code)"
                               r"|(fund|trade|trading|payment|pay).?password|tx.?code", re.I)
-SECOND_SECRET = '<CRAWLER_SECOND_SECRET>'
+SECOND_SECRET = setting('CRAWLER_SECOND_SECRET')
 SECOND_PIN = '4827'
 
 def password_for(form):
@@ -1724,7 +1729,7 @@ def fill_sign_up_form(driver, start_url):
                         predictions = predict_values(form)
                         password_used = next((v for v in predictions.values() if v in (ACCOUNT_PASSWORD, ACCOUNT_PASSWORD_ALT)), ACCOUNT_PASSWORD)
                         if password_used == ACCOUNT_PASSWORD_ALT:
-                            logging.info(f"The password fields' maxlength/pattern refuse the usual password; using {ACCOUNT_PASSWORD_ALT!r}")
+                            logging.info("The password fields' maxlength/pattern refuse the usual password; using the alternative (CRAWLER_PASSWORD_ALT)")
                         fill_form(form, predictions)
                         fill_textareas(form)
                         time.sleep(1)
@@ -1766,7 +1771,7 @@ def fill_sign_up_form(driver, start_url):
                                         field.clear()
                                         field.send_keys(ACCOUNT_PASSWORD_ALT)
                             time.sleep(0.5)
-                            logging.info(f"Submit button disabled with the usual password; retried with {ACCOUNT_PASSWORD_ALT!r}: "
+                            logging.info("Submit button disabled with the usual password; retried with the alternative (CRAWLER_PASSWORD_ALT): "
                                          + ("now enabled" if not submit_disabled(form) else "still disabled"))
 
                         # Fields that could not be typed into at first get a second try: on
@@ -4929,6 +4934,15 @@ def main():
     if args.show_browser:
         use_xvfb = False
     classify_only, single_site = args.classify_only, bool(args.url)
+    # Signing up needs these from the settings file; reading pages for a verdict does not.
+    missing = [key for key, value in (('MAILINATOR_DOMAIN', EMAIL_DOMAIN), ('CRAWLER_PASSWORD', ACCOUNT_PASSWORD),
+                                      ('CRAWLER_PASSWORD_ALT', ACCOUNT_PASSWORD_ALT),
+                                      ('CRAWLER_SECOND_SECRET', SECOND_SECRET)) if not value]
+    if missing and not classify_only:
+        message = f"Not set in the settings file: {', '.join(missing)}; the crawler cannot sign up without them"
+        logging.error(message)
+        print(message, file=sys.__stderr__)
+        sys.exit(1)
     if args.url:  # also print the log to the terminal
         console = logging.StreamHandler(sys.__stdout__)
         console.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))

@@ -51,8 +51,7 @@ install -m 0644 "$REPO"/broker/listen.py "$REPO"/broker/send.py "$REPO"/broker/t
     "$REPO"/broker/cron.py "$REPO"/broker/archive_broker.py "$REPO"/ops/funnel_report.py "$SRC/"
 install -m 0644 "$REPO"/broker/utils/keyword_utils.py "$REPO"/broker/utils/merged_crypto_words.txt.gz \
     "$SRC/utils/"
-# listen.py's built-in default; the unit and the settings file set CERTSTREAM_URL anyway.
-python3 "$REPO/deploy/envfile.py" fill "$ENV_FILE" "$SRC/listen.py" 'ws://<CERTSTREAM_IP>:8080/=CERTSTREAM_URL'
+# listen.py reads CERTSTREAM_URL from the settings file, which systemd loads into its unit.
 
 say "Python packages"
 /usr/bin/python3 -m pip install --user -q -r "$REPO/broker/requirements.txt"
@@ -119,8 +118,6 @@ sudo install -m 0644 "$REPO/broker/systemd/crimson-filter@.service" \
     "$REPO/broker/systemd/crimson-listener-health.service" \
     "$REPO/broker/systemd/crimson-listener-health.timer" /etc/systemd/system/
 sudo install -m 0644 "$REPO/broker/systemd/crimson-listener.service" /etc/systemd/system/
-sudo python3 "$REPO/deploy/envfile.py" fill "$ENV_FILE" /etc/systemd/system/crimson-listener.service \
-    'ws://<CERTSTREAM_IP>:8080/=CERTSTREAM_URL'
 sudo install -m 0755 "$REPO/broker/crimson-listener-health.sh" /usr/local/bin/crimson-listener-health.sh
 sudo systemctl daemon-reload
 # Filters first, so the listener's frames are consumed from the start. restart (not just --now)

@@ -22,10 +22,10 @@
 #                          skip Chromium or Ollama (only for containers and tests, where snaps and
 #                          a 2 GB model are not available).
 #
-# It lays the files out the way the live workers have them (/home/ubuntu/crimson/src), fills in
-# the repository's placeholders from the settings file, installs the pinned Python packages,
-# Chromium, Tesseract, Xvfb, Ollama with llama3.2:3b and the systemd units, creates the SSH key the
-# workers use to send results to the broker, starts the workers and the daily archive job
+# It lays the files out the way the live workers have them (/home/ubuntu/crimson/src), installs
+# the pinned Python packages, Chromium, Tesseract, Xvfb, Ollama with llama3.2:3b and the systemd
+# units, creates the SSH key the workers use to send results to the broker, starts the workers and
+# the daily archive job
 # (crimson-archive.timer, which copies to the broker's archive disk and packages finished months).
 # Re-running it updates the deployed copies; results, logs and the crawler's progress files are
 # left alone.
@@ -67,7 +67,7 @@ for key in BROKER_IP RABBITMQ_USER RABBITMQ_PASS; do
 done
 for key in OPENAI_API_KEY MAILINATOR_DOMAIN MAILINATOR_API_KEY CRAWLER_PASSWORD CRAWLER_PASSWORD_ALT \
            CRAWLER_SECOND_SECRET SCAMBUSTERS_FORM_ID SCAMBUSTERS_REPORTER SCAMBUSTERS_TEAM; do
-    [ -n "$(envget $key)" ] || warn "$key is empty in $ENV_FILE; the step that needs it will not work until it is set and this script is re-run"
+    [ -n "$(envget $key)" ] || warn "$key is empty in $ENV_FILE; the step that needs it will not work until it is set"
 done
 BROKER_IP=$(envget BROKER_IP)
 
@@ -93,19 +93,13 @@ fi
 say "Files -> $SRC"
 mkdir -p "$SRC/utils" "$CRAWLER"
 install -m 0644 "$REPO"/worker/recv.py "$REPO"/worker/validate.py "$REPO"/worker/crimson_archive.py \
-    "$REPO"/ops/funnel_report.py "$SRC/"
+    "$REPO"/worker/crimson_settings.py "$REPO"/ops/funnel_report.py "$SRC/"
 install -m 0644 "$REPO"/worker/utils/keyword_utils.py "$REPO"/worker/utils/screenshot.py \
     "$REPO"/worker/utils/merged_crypto_words.txt.gz "$REPO"/worker/utils/improved_crypto_words.txt "$SRC/utils/"
 cp -r "$REPO"/worker/crawler/. "$CRAWLER/"
 chmod 0644 "$CRAWLER"/*.py "$CRAWLER"/*.json
-FILL="python3 $REPO/deploy/envfile.py fill $ENV_FILE"
-$FILL "$SRC/recv.py" '<BROKER_IP>=BROKER_IP'
-$FILL "$SRC/crimson_archive.py" '<BROKER_IP>=BROKER_IP'
-$FILL "$CRAWLER/crawler_script.py" '<MAILINATOR_DOMAIN>=MAILINATOR_DOMAIN' \
-    '<MAILINATOR_API_KEY>=MAILINATOR_API_KEY' '<CRAWLER_PASSWORD_ALT>=CRAWLER_PASSWORD_ALT' \
-    '<CRAWLER_PASSWORD>=CRAWLER_PASSWORD' '<CRAWLER_SECOND_SECRET>=CRAWLER_SECOND_SECRET'
-$FILL "$CRAWLER/submit_scambusters.py" '<SCAMBUSTERS_FORM_ID>=SCAMBUSTERS_FORM_ID' \
-    '<REPORTER_NAME>=SCAMBUSTERS_REPORTER' '<TEAM_NAME>=SCAMBUSTERS_TEAM'
+# No addresses or secrets are written into the files: the scripts read them from the settings
+# file when they start (crimson_settings.py).
 
 say "Python packages"
 /usr/bin/python3 -m pip install --user -q -r "$REPO/worker/requirements.txt" \
@@ -115,7 +109,9 @@ say "Python packages"
 import pika, curl_cffi, html2text, pytesseract, whois, PIL, cachetools, bs4, iocsearcher, openai, selenium
 import utils.keyword_utils, utils.screenshot
 assert hasattr(whois, 'whois'), 'the whois module is not python-whois'
-print('worker imports OK')" )
+from crimson_settings import setting
+setting('BROKER_IP', required=True)
+print('worker imports OK; the scripts read the settings file')" )
 ( cd "$CRAWLER" && /usr/bin/python3 -c "
 import seleniumbase, sbvirtualdisplay, requests, hyip_classifier
 print('crawler imports OK')" )

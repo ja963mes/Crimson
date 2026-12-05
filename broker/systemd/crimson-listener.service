@@ -15,7 +15,6 @@ Group=ubuntu
 WorkingDirectory=/home/ubuntu/crimson/src
 EnvironmentFile=/home/ubuntu/.crimson_env.systemd
 Environment="PYTHONUNBUFFERED=1"
-Environment="CERTSTREAM_URL=ws://<CERTSTREAM_IP>:8080/"
 ExecStart=/usr/bin/python3 /home/ubuntu/crimson/src/listen.py
 Restart=always
 RestartSec=10

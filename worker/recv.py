@@ -22,6 +22,7 @@ from bs4 import BeautifulSoup
 import iocsearcher
 from iocsearcher.searcher import Searcher
 from openai import OpenAI
+from crimson_settings import setting
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
@@ -30,7 +31,8 @@ OPENAI_MAX_RETRIES = 2
 _openai_client = None
 
 
-QUEUE_IP = '<BROKER_IP>'
+# The broker: RabbitMQ and the rsync target, from the settings file (crimson_settings.py).
+QUEUE_IP = setting('BROKER_IP', required=True)
 searcher = Searcher()
 os.environ['OMP_THREAD_LIMIT'] = '1'
 SYSNO = sys.argv[1]

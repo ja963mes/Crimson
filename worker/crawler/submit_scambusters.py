@@ -46,13 +46,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # --- The form -------------------------------------------------------------------------------
 # Field IDs are the ones build_scambusters_batch.py pre-fills; that script is the source of truth
 # for them. They are repeated here because this one runs on a VM, where crawler-test/ does not
-# exist. If the form ever changes, change both.
-FORM_ID = '<SCAMBUSTERS_FORM_ID>'
+# exist. If the form ever changes, change both. The form's ID and the reporter and team names come
+# from the VM's settings file through crimson_settings.py, next to recv.py in the folder above.
+sys.path.append(os.path.dirname(HERE))
+from crimson_settings import setting  # noqa: E402
+FORM_ID = setting('SCAMBUSTERS_FORM_ID')
 POST_URL = f'https://docs.google.com/forms/d/e/{FORM_ID}/formResponse'
 VIEW_URL = f'https://docs.google.com/forms/d/e/{FORM_ID}/viewform'
 RECORDED = 'Your response has been recorded'
-REPORTER = '<REPORTER_NAME>'
-TEAM = '<TEAM_NAME>'
+REPORTER = setting('SCAMBUSTERS_REPORTER')
+TEAM = setting('SCAMBUSTERS_TEAM')
 E_NAME, E_TEAM, E_URL, E_HAS = 'entry.875276213', 'entry.412962342', 'entry.1657083940', 'entry.2055547632'
 # (address, type, "another wallet?") for each wallet section.
 # The final section ends at Submit and has no continuation field.
@@ -184,6 +187,10 @@ def main():
     submitted_path = os.path.join(args.state_dir, os.path.basename(SUBMITTED))
     review_path = os.path.join(args.state_dir, os.path.basename(REVIEW))
     post = args.submit and not args.dry_run
+    missing = [key for key, value in (('SCAMBUSTERS_FORM_ID', FORM_ID), ('SCAMBUSTERS_REPORTER', REPORTER),
+                                      ('SCAMBUSTERS_TEAM', TEAM)) if not value]
+    if missing and post:
+        sys.exit(f"[sb] not set in the settings file: {', '.join(missing)}; nothing submitted")
     vm = os.uname().nodename if hasattr(os, 'uname') else ''
     since_ns = os.stat(args.since_file).st_mtime_ns if args.since_file else None
     sites = verdict_a_domains(args.evidence, since_ns)

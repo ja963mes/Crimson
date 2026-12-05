@@ -47,11 +47,13 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from zoneinfo import ZoneInfo
 
+from crimson_settings import setting
+
 SRC = '/home/ubuntu/crimson/src'
 CRAWLER = os.path.join(SRC, 'authentication_crawling')
 STATE = os.path.join(SRC, 'archive_state')
 STAGING = '/home/ubuntu/crimson/archive-staging'
-BROKER = '<BROKER_IP>'
+BROKER = setting('BROKER_IP', required=True)   # from the settings file (crimson_settings.py)
 REMOTE = f'ubuntu@{BROKER}'
 KEY = '/home/ubuntu/.ssh/id_ed25519'
 ARCH = os.environ.get('CRIMSON_ARCHIVE_DIR', '/home/ubuntu/storage/crimson-archive').rstrip('/')
