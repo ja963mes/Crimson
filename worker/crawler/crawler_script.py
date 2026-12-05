@@ -4413,7 +4413,8 @@ def mailinator_api_calls_left():
 
 def _mailinator_get(url, params, timeout=15, what="call"):
     """Every metered Mailinator request goes through here, so the day's count is exact and the
-    120 cannot be passed. Returns None when the budget is gone; callers treat that as 'no mail'.
+    day's API-call budget cannot be passed. Returns None when the budget is gone; callers treat
+    that as 'no mail'.
 
     The team endpoints are deliberately NOT routed through this: 11 calls to /team/stats on
     Nov 13 left the dashboard's Inbox count at 3, so they are not metered and counting them
@@ -4956,7 +4957,7 @@ def main():
         console.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
         logging.getLogger().addHandler(console)
 
-    mailinator_load_plan()  # free; replaces the read cap with the plan's own figure
+    mailinator_load_plan()  # free; a smaller plan lowers the account's read limit
     start_virtual_display()
     driver = initialize_driver()
     handle_alert(driver)  # Handle initial alerts right after the driver is initialized
