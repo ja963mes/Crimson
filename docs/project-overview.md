@@ -1293,8 +1293,9 @@ nano /home/ubuntu/.crimson_env.systemd
 cd /home/ubuntu/crimson/src
 python3 - <<'EOF'
 import crimson_settings as s
-for k in ('MAILINATOR_DOMAIN', 'MAILINATOR_API_KEY', 'CRAWLER_PASSWORD', 'CRAWLER_PASSWORD_ALT',
-          'CRAWLER_SECOND_SECRET', 'SCAMBUSTERS_FORM_ID', 'SCAMBUSTERS_REPORTER', 'SCAMBUSTERS_TEAM'):
+for k in ('MAILINATOR_DOMAIN', 'MAILINATOR_API_KEY', 'CRAWLER_PASSWORD',
+          'CRAWLER_PASSWORD_ALT', 'CRAWLER_SECOND_SECRET', 'SCAMBUSTERS_FORM_ID',
+          'SCAMBUSTERS_REPORTER', 'SCAMBUSTERS_TEAM'):
     print(k, 'set' if s.setting(k) else 'EMPTY')
 EOF
 ```
