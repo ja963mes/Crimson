@@ -78,34 +78,41 @@ MAILINATOR_WAIT_SECONDS = 60   # how long to poll the sign-up inbox for a confir
 # Opening one message costs TWO of the 60: it increments both "Web" and "API" (Nov 10, one
 # message call -> Web 1, API 1, Total 2; Nov 11, 14 calls -> 28). The plan's 60 is really 30
 # message reads a day, which is what MAILINATOR_READ_COST accounts for.
+#
+# Since early December 2026 the account is on m8r_verified_pro_plus: 240 API calls and 120 read
+# units a day (James, Dec 5 2026; /api/v2/team reports the 120). Crimson keeps to 210 and 90 of
+# them, so a hand-run test still has room and the account never reaches its cap.
 MAILINATOR_TEAM_API = 'https://api.mailinator.com/api/v2'
 MAILINATOR_READ_COST = 2
 # --- One account, three VMs: every cap below is a PER-VM share of an ACCOUNT-WIDE allowance ---
 # The plan's allowances belong to the whole Mailinator account, but the three Crimson VMs all draw
 # on it. Each VM is given a fixed share, counted locally in MAILINATOR_USAGE_FILE, and the
-# account's own figure is kept as a ceiling on top of that share (see mailinator_reads_left()).
+# account-wide limit is kept as a ceiling on top of that share (see mailinator_reads_left()).
 # The crimson-crawler.service unit sets, on each VM:
-#     MAILINATOR_API_CALLS_PER_DAY=40   -> 3 x 40 = the account's 120
-#     MAILINATOR_READS_PER_DAY=20       -> 3 x 20 = the account's 60 read units, 10 reads each
-# The defaults here are the whole-account figures, for a single machine running on its own.
-MAILINATOR_READS_PER_DAY = int(os.environ.get("MAILINATOR_READS_PER_DAY") or 60)
+#     MAILINATOR_API_CALLS_PER_DAY=70        -> 3 x 70 = 210 of the account's 240
+#     MAILINATOR_READS_PER_DAY=30            -> 3 x 30 = 90 of its 120 read units, 15 reads each
+#     MAILINATOR_ACCOUNT_READS_PER_DAY=90    -> the whole account's read ceiling
+# The defaults here are the whole-account limits, for a single machine running on its own.
+MAILINATOR_READS_PER_DAY = int(os.environ.get("MAILINATOR_READS_PER_DAY") or 90)
 # Whether the read cap above was set deliberately. mailinator_load_plan() reads the account's own
-# email_reads_per_day at start-up, which is the ACCOUNT total (60) -- applying it to a VM that was
-# given a 20-unit share would hand that VM the entire account's allowance, so an explicit setting
-# wins and the plan figure only fills in the account ceiling.
+# email_reads_per_day at start-up, which is the ACCOUNT total (120) -- applying it to a VM that was
+# given a 30-unit share would hand that VM the entire account's allowance, so an explicit setting
+# wins.
 MAILINATOR_READS_PER_DAY_EXPLICIT = bool(os.environ.get("MAILINATOR_READS_PER_DAY"))
-MAILINATOR_ACCOUNT_READS_PER_DAY = int(os.environ.get("MAILINATOR_ACCOUNT_READS_PER_DAY") or 60)
+# Crimson's own limit for the whole account. The plan's figure only lowers it, never raises it.
+MAILINATOR_ACCOUNT_READS_PER_DAY = int(os.environ.get("MAILINATOR_ACCOUNT_READS_PER_DAY") or 90)
 MAILINATOR_SENDS_PER_DAY = int(os.environ.get("MAILINATOR_SENDS_PER_DAY") or 120)
 # Head-room left unspent, so a site already under way when the check passed cannot take the
 # account over the cap. 6 read units = 3 message reads, about one site's worth.
 MAILINATOR_READS_RESERVE = int(os.environ.get("MAILINATOR_READS_RESERVE") or 6)
 MAILINATOR_SENDS_RESERVE = int(os.environ.get("MAILINATOR_SENDS_RESERVE") or 5)
-# The dashboard's "API Calls" columns (Inbox, Message, Delete, Totp, Errors), capped at 120 a day.
+# The dashboard's "API Calls" columns (Inbox, Message, Delete, Totp, Errors): 240 a day on the plan,
+# 210 of them Crimson's.
 # Unlike the reads, this one CANNOT be read back from the account: /api/v2/team/stats reports only
 # retrieved{} and sent{}, with no API-call figures at all. So it is counted locally, in a file
 # keyed by the UTC day, because run_batch.py starts a fresh process for every site and an
 # in-memory counter would reset 60 times a pass.
-MAILINATOR_API_CALLS_PER_DAY = int(os.environ.get("MAILINATOR_API_CALLS_PER_DAY") or 120)
+MAILINATOR_API_CALLS_PER_DAY = int(os.environ.get("MAILINATOR_API_CALLS_PER_DAY") or 210)
 MAILINATOR_API_CALLS_RESERVE = int(os.environ.get("MAILINATOR_API_CALLS_RESERVE") or 5)
 MAILINATOR_USAGE_FILE = os.environ.get("MAILINATOR_USAGE_FILE") or os.path.join(HERE, 'mailinator_usage.json')
 # How often the sign-up inbox is asked for new mail. The old 5 s cost up to 12 Inbox calls for
@@ -4318,8 +4325,8 @@ def same_site(url, site_domain):
     d = get_base_domain(url)
     return d == site_domain or d.endswith('.' + site_domain) or site_domain.endswith('.' + d)
 
-# One API read per message (Nov 8). Mailinator counts every message read against the plan's 60 reads
-# a day (and counts each API read under both "Web" and "API"). On Nov 8 the login-ID read (Nov 7),
+# One API read per message (Nov 8). Mailinator counts every message read against the plan's daily
+# reads (and counts each API read under both "Web" and "API"). On Nov 8 the login-ID read (Nov 7),
 # the /links read and the code read each fetched the same message: 15 reads for 7 e-mails, against
 # about 1 per e-mail before Nov 7. The message is now fetched once per crawl and the login ID, the
 # code and the links are all taken from that copy; the /links endpoint is no longer used.
@@ -4464,7 +4471,7 @@ def mailinator_sends_left():
     return MAILINATOR_SENDS_PER_DAY - MAILINATOR_SENDS_RESERVE - _mailinator_quota['sends']
 
 def mailinator_load_plan():
-    """Take the read cap from the plan itself rather than trusting the constant. Free, once a run."""
+    """Check the read limit against the plan itself rather than trusting the constant. Free, once a run."""
     global MAILINATOR_READS_PER_DAY, MAILINATOR_ACCOUNT_READS_PER_DAY
     if not MAILINATOR_API_KEY or MAILINATOR_API_KEY == "YOUR_API_KEY":
         return
@@ -4474,13 +4481,14 @@ def mailinator_load_plan():
         data = resp.json()
         cap = (data.get('plan_data') or {}).get('email_reads_per_day')
         if cap:
-            # The plan figure is the ACCOUNT's allowance, so it sets the ceiling. It replaces this
-            # VM's share only when no share was set for it, otherwise a 20-unit VM would be handed
-            # all 60.
-            MAILINATOR_ACCOUNT_READS_PER_DAY = int(cap)
+            # The plan figure is the ACCOUNT's allowance. It can only lower Crimson's account
+            # limit (a smaller plan), never raise it: Crimson keeps 90 of the plan's 120 (Dec 5).
+            # It replaces this VM's share only when no share was set for it, otherwise a 30-unit
+            # VM would be handed the whole account's limit.
+            MAILINATOR_ACCOUNT_READS_PER_DAY = min(MAILINATOR_ACCOUNT_READS_PER_DAY, int(cap))
             if not MAILINATOR_READS_PER_DAY_EXPLICIT:
-                MAILINATOR_READS_PER_DAY = int(cap)
-        logging.info(f"Mailinator plan {data.get('plan', '?')}: account "
+                MAILINATOR_READS_PER_DAY = MAILINATOR_ACCOUNT_READS_PER_DAY
+        logging.info(f"Mailinator plan {data.get('plan', '?')} ({cap or '?'} read units/day): account limit "
                      f"{MAILINATOR_ACCOUNT_READS_PER_DAY} read units/day, this VM's share "
                      f"{MAILINATOR_READS_PER_DAY} (= {MAILINATOR_READS_PER_DAY // MAILINATOR_READ_COST} "
                      f"message reads at {MAILINATOR_READ_COST} each), "

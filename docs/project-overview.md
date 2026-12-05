@@ -73,7 +73,7 @@ How Crimson differs from the original gives the measurements behind each of thes
 - Confidence from token probabilities: The models' self-reported confidence was nearly always 90–100, so Crimson scores the probability the model gives its answer. A page is confirmed above 80. A local answer must reach 81, because a yes at exactly 80 would otherwise be filed as a rejection.
 - HTTPS only, at least 300 bytes of text, and the content filter before the screenshot: A screenshot is the expensive step. Filtering the page's HTML first was estimated to double throughput: no page in a random sample of 338 readable pages passed the filter, while 93.5% of known HYIPs did.
 - Two recv.py copies per worker VM: With four, Ollama ran several times slower and most requests timed out.
-- One crawler pass per VM per day, at staggered times. The three VMs share one Mailinator account and its daily limits, and each pass is limited to 33 sites, so the passes never overlap and stay under 100 sites a day. This number can be adjusted depending on how many API calls the crawlers average. A Mailinator account on the Verified Pro plan allows 120 API calls and 60 message reads a day. Mailinator support (support@manybrain.com) may be able to move the account to the beta of its Verified Pro+ plan, which allows 240 API calls and 120 message reads a day. That is more than enough for Crimson as it stands.
+- One crawler pass per VM per day, at staggered times. The three VMs share one Mailinator account and its daily limits, and each pass is limited to 33 sites, so the passes never overlap and stay under 100 sites a day. This number can be adjusted depending on how many API calls the crawlers average. A Mailinator account on the Verified Pro plan allows 120 API calls and 60 message reads a day. Since early December 2026 the account is on the Verified Pro+ plan (m8r_verified_pro_plus), which allows 240 API calls and 120 message reads a day; Crimson keeps to 210 and 90 of them, 70 API calls and 30 read units per VM.
 
 ## How Crimson differs from the original
 
@@ -1931,7 +1931,7 @@ All three workers run llama3.2:3b (model ID a80c4f17acd5), snap Chromium 156 or 
 | OpenAI API | recv.py | HTTPS, gpt-4o-mini | Paid per token | Pages the local model was unsure of go to needs_retry.txt. Confident local verdicts continue. |
 | WHOIS servers | recv.py | TCP 43 | | The result records the creation date as NotFound. |
 | ip-api.com | recv.py | HTTP, free endpoint | Rate-limited | The result records no IP information. |
-| Mailinator | the crawler | HTTPS API to the account's private domain | 60 message reads and 120 API calls a day for the whole account, split across the three VMs | Sign-ups cannot be confirmed until 00:00 UTC. |
+| Mailinator | the crawler | HTTPS API to the account's private domain | 120 message reads and 240 API calls a day for the whole account (Verified Pro+); Crimson uses at most 90 and 210, split across the three VMs | Sign-ups cannot be confirmed until 00:00 UTC. |
 | Scam Busters Google Form | submit_scambusters.py | HTTPS | | Failed posts are not recorded as sent, and the next pass retries them. |
 | GitHub, PyPI, Ubuntu mirrors, the Ollama installer and model registry | the install scripts | HTTPS | | A rebuild cannot finish. |
 
@@ -1949,7 +1949,7 @@ Every VM has /home/ubuntu/.crimson_env.systemd, made from deploy/crimson.env.exa
 | CRAWLER_PASSWORD, CRAWLER_PASSWORD_ALT, CRAWLER_SECOND_SECRET | workers | crawler_script.py: what the crawler types into sign-up forms |
 | SCAMBUSTERS_FORM_ID, SCAMBUSTERS_REPORTER, SCAMBUSTERS_TEAM | workers | submit_scambusters.py |
 
-The crawler's daily budgets (CRAWL_SITE_LIMIT=33, MAILINATOR_API_CALLS_PER_DAY=40, MAILINATOR_READS_PER_DAY=20) are set in crimson-crawler.service itself.
+The crawler's daily budgets (CRAWL_SITE_LIMIT=33, MAILINATOR_API_CALLS_PER_DAY=70, MAILINATOR_READS_PER_DAY=30, and the account-wide MAILINATOR_ACCOUNT_READS_PER_DAY=90) are set in crimson-crawler.service itself.
 
 ### Logs and output files
 
@@ -2078,3 +2078,4 @@ Timeline, 2026:
 | 2026-12-01 | Drop-reason logging deployed; Creating the settings file, Installing with the scripts, troubleshooting commands for every phase, Investigating the pipeline, How Crimson differs from the original |
 | 2026-12-05 | The archive on the broker's 200 GB disk: setup (Phase 5, Steps 1 and 6), The archive, retention and backups, daily checks, running the archive job by hand and getting files back, every failure message, the memory budget and package days, archive capacity, risks updated |
 | 2026-12-05 | Addresses and secrets moved out of the code into the settings file (crimson_settings.py); the install scripts no longer fill in placeholders |
+| 2026-12-05 | Mailinator budgets raised for the Verified Pro+ plan: 210 API calls and 90 read units a day for the account |

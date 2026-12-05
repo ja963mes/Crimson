@@ -20,20 +20,22 @@ Environment="PYTHONUNBUFFERED=1"
 # third of the fleet allowance and the three passes never overlap on the shared account.
 #
 #   sites        33 x 3 = 99      under the 100/day ceiling
-#   API calls    40 x 3 = 120     the account's published daily cap
-#   read units   20 x 3 = 60      the account's "Messages Consumed" cap
+#   API calls    70 x 3 = 210     of the account's 240 a day (Dec 5 2026)
+#   read units   30 x 3 = 90      of the account's 120 "Messages Consumed" a day
 #
-# Read units are charged at MAILINATOR_READ_COST (2) per message opened, so 20 units is 10
-# opens, 14 after the reserve = 7 opens. crawler_script.py counts both the API calls and the
+# Read units are charged at MAILINATOR_READ_COST (2) per message opened, so 30 units is 15
+# opens, 24 after the reserve = 12 opens. crawler_script.py counts both the API calls and the
 # read units per VM in mailinator_usage.json, keyed by the UTC day, and additionally holds the
-# whole account's figure as a ceiling -- so a usage file lost to a redeploy, or a hand-run test
-# on the same account, still cannot take the account over its cap.
+# whole account's read limit (MAILINATOR_ACCOUNT_READS_PER_DAY, 90; the plan's own figure can
+# only lower it) as a ceiling -- so a usage file lost to a redeploy, or a hand-run test on the
+# same account, still cannot take the account over it.
 #
 # All budgets reset at 00:00 UTC, which is the boundary Mailinator's own stats are keyed by and
 # why every pass is scheduled after it, inside the same UTC day.
 Environment="CRAWL_SITE_LIMIT=33"
-Environment="MAILINATOR_API_CALLS_PER_DAY=40"
-Environment="MAILINATOR_READS_PER_DAY=20"
+Environment="MAILINATOR_API_CALLS_PER_DAY=70"
+Environment="MAILINATOR_READS_PER_DAY=30"
+Environment="MAILINATOR_ACCOUNT_READS_PER_DAY=90"
 
 # Each VM crawls the scams its own worker confirmed. feeder.py expands the glob
 # itself and only appends new domains to urls.txt, so the crawler's resume
