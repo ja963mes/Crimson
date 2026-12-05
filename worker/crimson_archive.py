@@ -42,7 +42,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from zoneinfo import ZoneInfo
 
 SRC = '/home/ubuntu/crimson/src'
@@ -68,9 +68,17 @@ DAY = re.compile(r'^\d{6}$')
 DAY_GLOB = '[0-9][0-9][0-9][0-9][0-9][0-9]'
 RESULTS_LOG = re.compile(r'^results\.log\.(\d{6})$')
 WEBP_MAX = 16383
-# Screenshots converted at once. Each process holds up to ~300 MB for a 16,383 px page. The job runs
-# at nice 10, so recv.py and Ollama keep priority on the CPUs these use; two CPUs stay free anyway.
+# Screenshots converted at once, at most. The job runs at nice 10, so recv.py and Ollama keep
+# priority on the CPUs these use; two CPUs stay free anyway.
 CONVERTERS = max(1, min(6, (os.cpu_count() or 4) - 2))
+# Memory: a conversion peaks at 29-37 bytes per pixel plus the process itself (measured Dec 5 2026
+# on November's largest pages: 2.57 GB for a 9917x8966 page, 0.95 GB for a 1904x16311 crawler page).
+# Six large pages at once broke the unit's MemoryMax=4G, so conversions start only while their
+# estimated total stays within CONVERT_BUDGET, which leaves room for this process and idle workers.
+# A page that alone needs more stays PNG (the 9917x8966 one is a 0.8 MB PNG).
+CONVERT_BASE = 100 << 20
+CONVERT_BYTES_PER_PIXEL = 36
+CONVERT_BUDGET = 3 << 30
 IMAGE_KINDS = ('check', 'screenshot-only', 'crawler')
 # Kinds whose originals are deleted once the broker has verified the package. 'snapshot' files are
 # the crawler's running state: copied into every crawler package, never deleted.
@@ -380,7 +388,20 @@ def crawler_running():
     return r.stdout.decode().strip() in ('active', 'activating', 'deactivating', 'reloading')
 
 
-def encode_image(path):
+def convert_cost(path):
+    """Memory converting this PNG needs, from its header alone; 0 if it is stored as it is."""
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            mode, (w, h) = im.mode, im.size
+    except Exception:
+        return 0
+    if mode not in ('RGB', 'RGBA') or w > WEBP_MAX or h > WEBP_MAX:
+        return 0
+    return CONVERT_BASE + w * h * CONVERT_BYTES_PER_PIXEL
+
+
+def encode_image(path, convert=True):
     """Read one PNG; return the bytes to store (lossless WebP if it decodes to the same pixels,
     else the PNG unchanged), the member suffix, and facts for the manifest."""
     from PIL import Image
@@ -389,6 +410,8 @@ def encode_image(path):
     data = open(path, 'rb').read()
     res = {'size': len(data), 'mtime': int(st.st_mtime), 'sha256': sha256_bytes(data),
            'data': data, 'suffix': '', 'pixels': '-'}
+    if not convert:
+        return res                                   # too big to convert within the memory budget
     try:
         im = Image.open(io.BytesIO(data))
         mode, (w, h) = im.mode, im.size
@@ -397,17 +420,21 @@ def encode_image(path):
         im.load()
     except Exception:
         return res                                   # not a readable image: stored as it is
-    pixels = im.tobytes()
+    # Pixels are compared by SHA-256, so no step holds two full copies of a page's pixels.
+    pixels_sha = sha256_bytes(im.tobytes())
     buf = io.BytesIO()
     im.save(buf, 'WEBP', lossless=True, quality=80, method=4, exact=True)
+    im.close()
+    del im
     webp = buf.getvalue()
+    del buf
     back = Image.open(io.BytesIO(webp))
     back.load()
     if back.mode != mode:
         back = back.convert(mode)
-    if back.size != (w, h) or back.tobytes() != pixels:
+    if back.size != (w, h) or sha256_bytes(back.tobytes()) != pixels_sha:
         return res                                   # never happens for lossless; PNG kept if it did
-    res.update(data=webp, suffix='.webp', pixels=f'{mode} {w}x{h} {sha256_bytes(pixels)}')
+    res.update(data=webp, suffix='.webp', pixels=f'{mode} {w}x{h} {pixels_sha}')
     return res
 
 
@@ -460,15 +487,41 @@ def build(name, items, base, prefix, stage):
     t0 = time.time()
     with tarfile.open(tmp, 'w', format=tarfile.PAX_FORMAT) as tar:
         with ProcessPoolExecutor(CONVERTERS) as pool:
-            for n, (it, res) in enumerate(zip(images, pool.map(encode_image, [os.path.join(base, it.path) for it in images],
-                                                                chunksize=1)), 1):
-                member = prefix + (it.path[:-4] + '.webp' if res['suffix'] == '.webp' else it.path)
-                add_member(tar, member, res['data'], res['mtime'])
-                entries.append({'kind': it.kind, 'path': it.path, 'size': res['size'], 'mtime': res['mtime'],
-                                'sha256': res['sha256'], 'member': member, 'member_sha256': sha256_bytes(res['data']),
-                                'pixels': res['pixels'], 'twin': '-'})
-                if n % 500 == 0:
-                    log(f'    {n}/{len(images)} image(s) converted ({time.time() - t0:.0f} s)')
+            # Conversions start only while the memory they need fits CONVERT_BUDGET; results are
+            # written in the images' order.
+            running, results, written, too_big = {}, {}, 0, 0
+
+            def collect():
+                nonlocal written
+                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    results[running.pop(fut)[0]] = fut.result()
+                while written in results:
+                    it, res = images[written], results.pop(written)
+                    written += 1
+                    member = prefix + (it.path[:-4] + '.webp' if res['suffix'] == '.webp' else it.path)
+                    add_member(tar, member, res['data'], res['mtime'])
+                    entries.append({'kind': it.kind, 'path': it.path, 'size': res['size'], 'mtime': res['mtime'],
+                                    'sha256': res['sha256'], 'member': member,
+                                    'member_sha256': sha256_bytes(res['data']), 'pixels': res['pixels'], 'twin': '-'})
+                    if written % 500 == 0:
+                        log(f'    {written}/{len(images)} image(s) converted ({time.time() - t0:.0f} s)')
+
+            for i, it in enumerate(images):
+                path = os.path.join(base, it.path)
+                cost = convert_cost(path)
+                convert = cost <= CONVERT_BUDGET
+                if not convert:
+                    too_big += 1
+                    cost = 0
+                while running and (len(running) >= CONVERTERS
+                                   or sum(c for _, c in running.values()) + cost > CONVERT_BUDGET):
+                    collect()
+                running[pool.submit(encode_image, path, convert)] = (i, cost)
+            while running:
+                collect()
+            if too_big:
+                log(f'    {too_big} image(s) too big to convert within {CONVERT_BUDGET >> 20} MB: stored as PNG')
         for it in others:
             p = os.path.join(base, it.path)
             st = os.stat(p)
