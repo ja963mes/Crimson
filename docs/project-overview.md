@@ -2011,7 +2011,7 @@ As of December 5, 2026:
 - There are no automatic backups and no alerting. Outages are found by the daily check.
 - The broker is a single point of failure, and it now also holds the archive. Its storage stalled three times in October and November 2026, and the cause is not known.
 - The live VMs are not Git checkouts of this repository. Changes made by hand can drift from it.
-- The deployed crawler scripts hold the Mailinator API token in their source.
+- On each worker, two backups of the crawler in src/authentication_crawling, crawler_script.py.bak-before-checkpoint-fix and crawler_script.py.bak-2026-12-05-before-settings-move, still hold the Mailinator token and the crawler's passwords in their source. The running code no longer does.
 - VM2 and VM3 have both the whois and python-whois packages installed. python-whois is the one in place today; reinstalling whois would break the creation-date lookups.
 - The workers' known_hosts still holds the broker's old host key.
 - The install scripts, and this rebuild procedure as a whole, have not yet been run end to end on fresh VMs.
@@ -2065,7 +2065,7 @@ Timeline, 2026:
 - Owners: the project owner until the handover, then the two supervisors (see Contacts and responsibilities).
 - Review: after every successful run of the project and after any change to the VMs. The owners set the schedule after the handover.
 - Rebuild test: once a semester, run the install scripts on a spare VM and follow Rebuild from scratch.
-- Last checked against the live VMs: the Architecture and phase sections on November 28–29, 2026, and the Operating and Reference sections, the troubleshooting commands and Investigating the pipeline on December 1, 2026; the archive parts on December 5, 2026.
+- Last checked against the live VMs: the Architecture and phase sections on November 28–29, 2026, and the Operating and Reference sections, the troubleshooting commands and Investigating the pipeline on December 1, 2026; the archive parts and the settings file on December 5, 2026.
 - Distribution: the private Word copy goes to the supervisors. Keep a copy with the backups, so the guide survives if the VMs and the project owner's machines are lost.
 
 | Date | Change |
