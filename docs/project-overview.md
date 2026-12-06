@@ -1986,7 +1986,7 @@ Measured November 28 to December 1, 2026, with cryptoscams full:
 | Worker instance, per day | about 70,000 to 72,000 domains checked and 70 to 110 sites confirmed |
 | All six instances, per day | about 420,000 domains and 500 to 600 confirmed sites |
 | Local verdicts, per instance per day | 66 to 121, with 6 to 17 sent to OpenAI |
-| Crawler, per VM per day | one pass of 100 sites, limited to 4 hours (from December 6, 2026). The 33-site passes of November 20 to December 5 took 21 to 62 minutes, 38 to 112 seconds a site |
+| Crawler, per VM per day | one pass of 100 sites, limited to 4 hours. On December 6, 2026 the three passes crawled 100 sites in 2 hours 3 minutes to 2 hours 26 minutes, used 36 to 39 Mailinator API calls each, and sent 34 to 40 sites to Scam Busters each |
 | Broker system disk growth | about 0.22 GB a day of filter logs (December 4), packaged onto the archive disk each month. Results and screenshots no longer land here. |
 | Limits | 2 recv.py per worker VM, 90 seconds per Ollama request, 300 seconds per domain, RabbitMQ blocks publishing at 60% memory or under 3 GB free disk |
 
@@ -2012,7 +2012,6 @@ As of December 5, 2026:
 - There are no automatic backups and no alerting. Outages are found by the daily check.
 - The broker is a single point of failure, and it now also holds the archive. Its storage stalled three times in October and November 2026, and the cause is not known.
 - The live VMs are not Git checkouts of this repository. Changes made by hand can drift from it.
-- On each worker, two backups of the crawler in src/authentication_crawling, crawler_script.py.bak-before-checkpoint-fix and crawler_script.py.bak-2026-12-05-before-settings-move, still hold the Mailinator token and the crawler's passwords in their source. The running code no longer does.
 - VM2 and VM3 have both the whois and python-whois packages installed. python-whois is the one in place today; reinstalling whois would break the creation-date lookups.
 - The workers' known_hosts still holds the broker's old host key.
 - The install scripts, and this rebuild procedure as a whole, have not yet been run end to end on fresh VMs.
@@ -2080,3 +2079,4 @@ Timeline, 2026:
 | 2026-12-05 | Addresses and secrets moved out of the code into the settings file (crimson_settings.py); the install scripts no longer fill in placeholders |
 | 2026-12-05 | Mailinator budgets raised for the Verified Pro+ plan: 210 API calls and 90 read units a day for the account |
 | 2026-12-05 | Crawler raised to 100 sites a pass, 300 a day for the three VMs; pass time limit 4 hours |
+| 2026-12-06 | The two crawler backups that still held the Mailinator token and the crawler's passwords were deleted on all three workers after each VM's first pass on the settings-file code succeeded; that risk is removed |
